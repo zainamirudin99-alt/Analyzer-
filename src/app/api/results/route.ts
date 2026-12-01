@@ -12,7 +12,15 @@ export async function GET(req: NextRequest) {
     const code = (searchParams.get('code') || '').trim().toUpperCase();
     const year = (searchParams.get('year') || '').trim();
     const session = await getSessionFromRequest(req);
-    const activeOwner = normalizeUsername(session?.username || searchParams.get('owner') || '');
+    // Hanya gunakan identitas sesi terverifikasi; abaikan parameter ?owner= yang dapat dipalsukan
+    const activeOwner = session ? normalizeUsername(session.username) : '';
+
+    if (!session) {
+      return NextResponse.json(
+        { success: false, error: 'Autentikasi diperlukan untuk mengakses riwayat hasil dari server.' },
+        { status: 401 }
+      );
+    }
 
     const supabase = getSupabaseServerClient(req);
     if (!supabase) {
@@ -43,10 +51,10 @@ export async function GET(req: NextRequest) {
 
     const unpackedData = Array.isArray(data) ? data.map(row => decodeRecordAnalyzerMeta(row)) : [];
 
-    // Isolasi ketat per akun: jika ada user aktif, hanya kembalikan baris milik akun tersebut
-    const isolatedData = activeOwner
-      ? unpackedData.filter(row => normalizeUsername(row.owner_username) === activeOwner)
-      : unpackedData;
+    // Isolasi ketat per akun terverifikasi (Invarian I9)
+    const isolatedData = unpackedData.filter(
+      row => normalizeUsername(row.owner_username) === activeOwner
+    );
 
     return NextResponse.json({
       success: true,
@@ -68,7 +76,13 @@ export async function DELETE(req: NextRequest) {
     const code = searchParams.get('code');
     const year = searchParams.get('year');
     const session = await getSessionFromRequest(req);
-    const activeOwner = normalizeUsername(session?.username || searchParams.get('owner') || '');
+    if (!session) {
+      return NextResponse.json(
+        { success: false, error: 'Autentikasi diperlukan untuk menghapus data.' },
+        { status: 401 }
+      );
+    }
+    const activeOwner = normalizeUsername(session.username);
 
     const supabase = getSupabaseServerClient(req);
     if (!supabase) {
@@ -79,33 +93,48 @@ export async function DELETE(req: NextRequest) {
     }
 
     if (id) {
-      if (activeOwner) {
-        const { data: existingRow } = await supabase
-          .from('ced_results')
-          .select('*')
-          .eq('id', id)
-          .maybeSingle();
-        if (existingRow) {
-          const decoded = decodeRecordAnalyzerMeta(existingRow);
-          const rowOwner = normalizeUsername(decoded.owner_username);
-          if (rowOwner && rowOwner !== activeOwner) {
-            return NextResponse.json(
-              { success: false, error: 'Anda tidak memiliki akses untuk menghapus data milik akun lain.' },
-              { status: 403 }
-            );
-          }
-        }
+      const { data: existingRow } = await supabase
+        .from('ced_results')
+        .select('*')
+        .eq('id', id)
+        .maybeSingle();
+      if (!existingRow) {
+        return NextResponse.json({ success: false, error: 'Data tidak ditemukan.' }, { status: 404 });
+      }
+      const decoded = decodeRecordAnalyzerMeta(existingRow);
+      const rowOwner = normalizeUsername(decoded.owner_username);
+      if (rowOwner !== activeOwner) {
+        return NextResponse.json(
+          { success: false, error: 'Anda tidak memiliki akses untuk menghapus data milik akun lain.' },
+          { status: 403 }
+        );
       }
       const { error } = await supabase.from('ced_results').delete().eq('id', id);
       if (error) {
         return NextResponse.json({ success: false, error: error.message }, { status: 500 });
       }
     } else if (code && year) {
-      const { error } = await supabase
+      // Verifikasi kepemilikan sebelum hapus berdasarkan (company_code + fiscal_year)
+      const { data: matchingRows, error: fetchErr } = await supabase
         .from('ced_results')
-        .delete()
+        .select('*')
         .eq('company_code', code.toUpperCase())
         .eq('fiscal_year', year);
+      if (fetchErr) {
+        return NextResponse.json({ success: false, error: fetchErr.message }, { status: 500 });
+      }
+      const ownedIds = (matchingRows || [])
+        .filter(r => normalizeUsername(decodeRecordAnalyzerMeta(r).owner_username) === activeOwner)
+        .map(r => r.id)
+        .filter(Boolean);
+
+      if (ownedIds.length === 0) {
+        return NextResponse.json(
+          { success: false, error: 'Data milik akun Anda tidak ditemukan atau Anda tidak berwenang menghapusnya.' },
+          { status: 403 }
+        );
+      }
+      const { error } = await supabase.from('ced_results').delete().in('id', ownedIds);
       if (error) {
         return NextResponse.json({ success: false, error: error.message }, { status: 500 });
       }

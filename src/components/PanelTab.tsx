@@ -433,17 +433,23 @@ export const PanelTab: React.FC = () => {
     }
   };
 
+  const panelOptionsMountedRef = useRef(false);
+
   // Inisialisasi awal dengan dataset Grunfeld
   useEffect(() => {
     runFullEstimation(grunfeldFixture, 'company', 'year', 'invest', ['mvalue', 'kstock'], 'true_zero', 'none', [], undefined);
   }, []);
 
-  // Re-run automatically when zeroPolicy, lnMode, selectedLnCols, or manualOrthogCols changes
+  // Re-run automatically when zeroPolicy, lnMode, selectedLnCols, or manualOrthogCols changes (skip duplicate initial mount)
   useEffect(() => {
+    if (!panelOptionsMountedRef.current) {
+      panelOptionsMountedRef.current = true;
+      return;
+    }
     if (mappingValidation.isValid && dataRows.length > 0) {
       runFullEstimation(dataRows, idCol, timeCol, yCol, xCols, zeroPolicy, lnMode, selectedLnCols, manualOrthogCols);
     }
-  }, [zeroPolicy, lnMode, selectedLnCols, manualOrthogCols]);
+  }, [zeroPolicy, lnMode, selectedLnCols, manualOrthogCols, customTransformMap]);
 
   // Handler Preset Grunfeld
   const handleLoadGrunfeldPreset = () => {
@@ -2158,7 +2164,7 @@ export const PanelTab: React.FC = () => {
                           <td style={{ padding: '8px 12px', fontWeight: 700, color: 'var(--text)' }}>
                             <code>{v1}</code>
                           </td>
-                          {fitResult.correlationMatrix.variables.map((v2, cIdx) => {
+                          {(fitResult.correlationMatrix?.variables ?? []).map((v2, cIdx) => {
                             if (cIdx > rIdx) {
                               return <td key={v2} style={{ padding: '8px 10px', textAlign: 'center', color: 'var(--text-muted)' }}>—</td>;
                             }
@@ -2223,14 +2229,14 @@ export const PanelTab: React.FC = () => {
                 gap: '8px',
                 marginBottom: '16px',
                 padding: '10px 14px',
-                background: '#f8fafc',
+                background: 'var(--surface-muted)',
                 borderRadius: '8px',
-                border: '1px solid var(--border, #d2e2ca)',
+                border: '1px solid var(--border)',
                 alignItems: 'center',
                 flexWrap: 'wrap'
               }}
             >
-              <span style={{ fontSize: '13px', fontWeight: 700, color: '#334155', marginRight: '6px' }}>
+              <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text)', marginRight: '6px' }}>
                 Pemanggilan 3 Model Panel:
               </span>
               <button
@@ -2241,9 +2247,9 @@ export const PanelTab: React.FC = () => {
                   alignItems: 'center',
                   padding: '8px 16px',
                   borderRadius: '6px',
-                  border: step8ActiveModel === 'cem' ? '2px solid var(--fern, #2e6922)' : '1px solid #cbd5e1',
-                  background: step8ActiveModel === 'cem' ? 'var(--fern, #2e6922)' : '#ffffff',
-                  color: step8ActiveModel === 'cem' ? '#ffffff' : '#334155',
+                  border: step8ActiveModel === 'cem' ? '2px solid var(--primary)' : '1px solid var(--border)',
+                  background: step8ActiveModel === 'cem' ? 'var(--primary)' : 'var(--surface)',
+                  color: step8ActiveModel === 'cem' ? 'var(--text-inverse)' : 'var(--text)',
                   fontSize: '13px',
                   fontWeight: 600,
                   cursor: 'pointer',
@@ -2260,9 +2266,9 @@ export const PanelTab: React.FC = () => {
                   alignItems: 'center',
                   padding: '8px 16px',
                   borderRadius: '6px',
-                  border: step8ActiveModel === 'fem' ? '2px solid var(--fern, #2e6922)' : '1px solid #cbd5e1',
-                  background: step8ActiveModel === 'fem' ? 'var(--fern, #2e6922)' : '#ffffff',
-                  color: step8ActiveModel === 'fem' ? '#ffffff' : '#334155',
+                  border: step8ActiveModel === 'fem' ? '2px solid var(--primary)' : '1px solid var(--border)',
+                  background: step8ActiveModel === 'fem' ? 'var(--primary)' : 'var(--surface)',
+                  color: step8ActiveModel === 'fem' ? 'var(--text-inverse)' : 'var(--text)',
                   fontSize: '13px',
                   fontWeight: 600,
                   cursor: 'pointer',
@@ -2279,9 +2285,9 @@ export const PanelTab: React.FC = () => {
                   alignItems: 'center',
                   padding: '8px 16px',
                   borderRadius: '6px',
-                  border: step8ActiveModel === 'rem' ? '2px solid var(--fern, #2e6922)' : '1px solid #cbd5e1',
-                  background: step8ActiveModel === 'rem' ? 'var(--fern, #2e6922)' : '#ffffff',
-                  color: step8ActiveModel === 'rem' ? '#ffffff' : '#334155',
+                  border: step8ActiveModel === 'rem' ? '2px solid var(--primary)' : '1px solid var(--border)',
+                  background: step8ActiveModel === 'rem' ? 'var(--primary)' : 'var(--surface)',
+                  color: step8ActiveModel === 'rem' ? 'var(--text-inverse)' : 'var(--text)',
                   fontSize: '13px',
                   fontWeight: 600,
                   cursor: 'pointer',

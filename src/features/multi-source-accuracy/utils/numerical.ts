@@ -1,4 +1,7 @@
 
+import { parseLocalizedNumber } from '../../../lib/number-parser';
+import { tPValue } from '../../../lib/regression-engine';
+
 export function sanitizeCellText(val: unknown): string {
   const s = String(val ?? '').trim();
   if (/^[=+\-@]/.test(s) && !/^-[0-9]+([.,][0-9]+)?$/.test(s)) {
@@ -8,17 +11,7 @@ export function sanitizeCellText(val: unknown): string {
 }
 
 export function parseSafeNumber(val: unknown): number | null {
-  if (val === null || val === undefined) return null;
-  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
-  const raw = String(val).trim();
-  if (!raw || /^(na|n\/a|null|nan|none|-|\.|#n\/a|#value!|#ref!)$/i.test(raw)) {
-    return null;
-  }
-  const normalized =
-    raw.includes(',') && !raw.includes('.')
-      ? raw.replace(',', '.')
-      : raw.replace(/,/g, '');
-  const n = Number(normalized);
+  const n = parseLocalizedNumber(val);
   return Number.isFinite(n) ? n : null;
 }
 
@@ -138,14 +131,16 @@ export function twoSidedNormalP(z: number): number {
 
 export function studentTPValueTwoSided(tStat: number, df: number): number {
   if (!Number.isFinite(tStat) || df <= 0) return 1;
-  if (df > 120) return twoSidedNormalP(tStat);
-  // Peizer-Pratt / Hill accurate normal approximation for Student-t
   const absT = Math.abs(tStat);
-  const a = df - 0.5;
-  const b = 48 * a * a;
-  const z2 = a * Math.log(1 + (absT * absT) / df);
-  const z = Math.sqrt(z2) * (1 - (z2 + 3) / b);
-  return twoSidedNormalP(z);
+  // Exact closed-form Cauchy (df = 1) and Student-t (df = 2)
+  if (Math.abs(df - 1) < 1e-9) {
+    return Math.max(0, Math.min(1, 1 - (2 / Math.PI) * Math.atan(absT)));
+  }
+  if (Math.abs(df - 2) < 1e-9) {
+    return Math.max(0, Math.min(1, 1 - absT / Math.sqrt(absT * absT + 2)));
+  }
+  if (df > 120) return twoSidedNormalP(absT);
+  return Math.max(0, Math.min(1, tPValue(absT, df)));
 }
 
 export function pearsonCorrAndP(xs: number[], ys: number[]): { r: number; p: number } {

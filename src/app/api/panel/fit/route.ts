@@ -78,6 +78,18 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+    if (!Number.isFinite(alpha) || alpha <= 0 || alpha >= 1) {
+      return NextResponse.json(
+        { success: false, error: 'Tingkat signifikansi alpha harus berada di antara 0 dan 1 (eksklusif).' },
+        { status: 400 }
+      );
+    }
+    if (idCol === timeCol || idCol === yCol || timeCol === yCol || xCols.includes(idCol) || xCols.includes(timeCol)) {
+      return NextResponse.json(
+        { success: false, error: 'Kolom entitas (idCol) dan waktu (timeCol) harus unik serta tidak boleh menjadi anggota Y atau X.' },
+        { status: 400 }
+      );
+    }
 
     // 1. Cleaning Data & Penanganan Nilai 0
     const cleanReport = inspectAndCleanPanelData(rows, idCol, timeCol, yCol, xCols, {

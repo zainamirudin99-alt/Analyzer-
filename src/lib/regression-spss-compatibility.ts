@@ -184,43 +184,65 @@ export function computeWhiteTest(
     return { statistic: 0, pValue: 1.0, df: 1, passed: true, details: 'Sampel tidak mencukupi untuk White test.' };
   }
 
-  // Buat matriks regresi kuadrat residual e^2 terhadap variabel asli, kuadrat, dan interaksi
+  // Buat matriks regresi kuadrat residual e^2 terhadap variabel asli, kuadrat, dan seluruh interaksi berpasangan X_j * X_m
   const eSq: number[] = [];
-  const whiteDesign: number[][] = [];
+  const validRowsX: number[][] = [];
   for (let i = 0; i < n; i++) {
     const rowX = Xraw[i];
     const e = residuals[i];
     if (!rowX || rowX.length < k || e === undefined || isNaN(e)) continue;
-
     eSq.push(e * e);
-    const row = [1.0];
-    // Variabel linear
-    for (let j = 0; j < k; j++) {
-      row.push(rowX[j]);
-    }
-    // Suku kuadrat
-    for (let j = 0; j < k; j++) {
-      row.push(rowX[j] * rowX[j]);
-    }
-    // Satu interaksi berpasangan jika k >= 2
-    if (k >= 2) {
-      row.push(rowX[0] * rowX[1]);
-    }
-    whiteDesign.push(row);
+    validRowsX.push(rowX);
   }
 
-  const validN = whiteDesign.length;
+  const validN = validRowsX.length;
   if (validN <= k + 2) {
     return { statistic: 0, pValue: 1.0, df: 1, passed: true, details: 'Sampel tidak mencukupi untuk White test.' };
   }
 
-  const pWhite = whiteDesign[0].length - 1; // df = jumlah prediktor tanpa konstanta
+  const includeCrossTerms = k >= 2 && validN > 1 + 2 * k + (k * (k - 1)) / 2 + 2;
+  const includeSquares = validN > 1 + 2 * k + 1;
+  const whiteDesign: number[][] = validRowsX.map(rowX => {
+    const row = [1.0];
+    for (let j = 0; j < k; j++) row.push(rowX[j]);
+    if (includeSquares) {
+      for (let j = 0; j < k; j++) row.push(rowX[j] * rowX[j]);
+    }
+    if (includeCrossTerms) {
+      for (let j = 0; j < k; j++) {
+        for (let m = j + 1; m < k; m++) {
+          row.push(rowX[j] * rowX[m]);
+        }
+      }
+    }
+    return row;
+  });
+
+  // Drop duplicate/constant auxiliary columns (e.g., dummy^2 == dummy) so design matrix stays full-rank
+  const keptCols: number[] = [0];
+  for (let col = 1; col < whiteDesign[0].length; col++) {
+    const vals = whiteDesign.map(r => r[col]);
+    const meanC = vals.reduce((a, b) => a + b, 0) / validN;
+    const varC = vals.reduce((acc, v) => acc + (v - meanC) * (v - meanC), 0);
+    if (varC <= 1e-12) continue;
+    const isDuplicate = keptCols.slice(1).some(prev => {
+      let maxDiff = 0;
+      for (let i = 0; i < validN; i++) {
+        maxDiff = Math.max(maxDiff, Math.abs(whiteDesign[i][col] - whiteDesign[i][prev]));
+      }
+      return maxDiff < 1e-10;
+    });
+    if (!isDuplicate) keptCols.push(col);
+  }
+  const cleanDesign = whiteDesign.map(r => keptCols.map(c => r[c]));
+  const pWhite = Math.max(1, cleanDesign[0].length - 1);
   const meanESq = eSq.reduce((a, b) => a + b, 0) / validN;
   let rSquaredWhite = 0;
+  let singularFallback = false;
 
   try {
-    const WT = matTranspose(whiteDesign);
-    const WTW = matMul(WT, whiteDesign);
+    const WT = matTranspose(cleanDesign);
+    const WTW = matMul(WT, cleanDesign);
     const invWTW = matInverse(WTW);
     const bWhite = matMul(invWTW, matMul(WT, eSq.map(v => [v]))).map(v => v[0]);
 
@@ -228,19 +250,20 @@ export function computeWhiteTest(
     let sstWhite = 0;
     for (let i = 0; i < validN; i++) {
       let pred = 0;
-      for (let j = 0; j < whiteDesign[i].length; j++) {
-        pred += whiteDesign[i][j] * bWhite[j];
+      for (let j = 0; j < cleanDesign[i].length; j++) {
+        pred += cleanDesign[i][j] * bWhite[j];
       }
       ssrWhite += (pred - meanESq) * (pred - meanESq);
       sstWhite += (eSq[i] - meanESq) * (eSq[i] - meanESq);
     }
     rSquaredWhite = sstWhite > 0 ? Math.min(1.0, Math.max(0, ssrWhite / sstWhite)) : 0;
   } catch {
-    rSquaredWhite = 0.05;
+    singularFallback = true;
+    rSquaredWhite = 0;
   }
 
-  const whiteLM = n * rSquaredWhite;
-  const pValue = chiSquarePValue(whiteLM, Math.max(1, pWhite));
+  const whiteLM = validN * rSquaredWhite;
+  const pValue = singularFallback ? 1.0 : chiSquarePValue(whiteLM, pWhite);
   const passed = pValue > 0.05;
 
   return {
@@ -248,9 +271,11 @@ export function computeWhiteTest(
     pValue: Number(pValue.toFixed(4)),
     df: pWhite,
     passed,
-    details: passed
-      ? `Nilai Sig. (${pValue.toFixed(4)}) > 0.05: homoskedastisitas terpenuhi (White LM=${whiteLM.toFixed(3)}, df=${pWhite}).`
-      : `Nilai Sig. (${pValue.toFixed(4)}) <= 0.05: terdeteksi heteroskedastisitas White (LM=${whiteLM.toFixed(3)}, df=${pWhite}).`
+    details: singularFallback
+      ? 'Matriks bantu White bersifat singular/kolinear sehingga LM tidak dapat dihitung secara unik; gunakan uji Breusch-Pagan Koenker.'
+      : passed
+        ? `Nilai Sig. (${pValue.toFixed(4)}) > 0.05: homoskedastisitas terpenuhi (White LM=${whiteLM.toFixed(3)}, df=${pWhite}).`
+        : `Nilai Sig. (${pValue.toFixed(4)}) <= 0.05: terdeteksi heteroskedastisitas White (LM=${whiteLM.toFixed(3)}, df=${pWhite}).`
   };
 }
 
@@ -310,8 +335,8 @@ export function computeGlejserTest(
     fStat = mse > 0 ? msr / mse : 0;
     pValue = fPValue(fStat, k, validN - k - 1);
   } catch {
-    fStat = 0.5;
-    pValue = 0.6;
+    fStat = 0;
+    pValue = 1.0;
   }
 
   const passed = pValue > 0.05;
@@ -333,23 +358,60 @@ export function computeGoldfeldQuandt(
   Xraw: number[][],
   residuals: number[]
 ): { statistic: number; pValue: number; df1: number; df2: number; passed: boolean; details: string } {
-  const n = residuals.length;
-  if (n < 20) {
-    return { statistic: 1.0, pValue: 0.5, df1: 1, df2: 1, passed: true, details: 'Sampel n < 20 terlalu kecil untuk Goldfeld-Quandt.' };
+  const n = Math.min(Xraw?.length || 0, residuals?.length || 0);
+  const k = Xraw?.[0]?.length || 0;
+  const p = k + 1;
+  if (n < Math.max(20, 2 * p + 6) || k === 0) {
+    return { statistic: 1.0, pValue: 1.0, df1: 1, df2: 1, passed: true, details: 'Sampel terlalu kecil untuk Goldfeld-Quandt.' };
   }
 
+  // Urutkan observasi berdasarkan prediktor utama X_1 (syarat wajib uji Goldfeld-Quandt)
+  const items: Array<{ sortKey: number; rowX: number[]; e: number }> = [];
+  for (let i = 0; i < n; i++) {
+    if (Xraw[i] && Xraw[i].length >= k && Number.isFinite(residuals[i])) {
+      items.push({ sortKey: Xraw[i][0], rowX: [1.0, ...Xraw[i]], e: residuals[i] });
+    }
+  }
+  items.sort((a, b) => a.sortKey - b.sortKey);
+
   // Buang 1/5 bagian tengah (central omission c = floor(n / 5))
-  const c = Math.floor(n / 5);
-  const nSub = Math.floor((n - c) / 2);
+  const c = Math.floor(items.length / 5);
+  const nSub = Math.floor((items.length - c) / 2);
+  const df = nSub - p;
+  if (df <= 1) {
+    return { statistic: 1.0, pValue: 1.0, df1: 1, df2: 1, passed: true, details: 'Derajat bebas subsampel terlalu kecil untuk Goldfeld-Quandt.' };
+  }
 
-  const sub1 = residuals.slice(0, nSub);
-  const sub2 = residuals.slice(n - nSub);
+  const sub1 = items.slice(0, nSub);
+  const sub2 = items.slice(items.length - nSub);
 
-  const var1 = sampleStdDev(sub1) ** 2;
-  const var2 = sampleStdDev(sub2) ** 2;
+  // Karena y = X*beta + e, regresi e terhadap X pada masing-masing subsampel menghasilkan SSE yang identik secara eksak dengan regresi y terhadap X
+  const computeSubSse = (sub: typeof sub1): number => {
+    const Xsub = sub.map(s => s.rowX);
+    const ySub = sub.map(s => s.e);
+    try {
+      const XT = matTranspose(Xsub);
+      const invXTX = matInverse(matMul(XT, Xsub));
+      const bSub = matMul(invXTX, matMul(XT, ySub.map(v => [v]))).map(v => v[0]);
+      let sse = 0;
+      for (let i = 0; i < sub.length; i++) {
+        let pred = 0;
+        for (let j = 0; j < p; j++) pred += Xsub[i][j] * bSub[j];
+        const diff = ySub[i] - pred;
+        sse += diff * diff;
+      }
+      return sse;
+    } catch {
+      return sub.reduce((acc, s) => acc + s.e * s.e, 0);
+    }
+  };
 
-  const fStat = var1 > 0 ? var2 / var1 : 1.0;
-  const df = nSub - 1;
+  const sse1 = computeSubSse(sub1);
+  const sse2 = computeSubSse(sub2);
+  const mse1 = sse1 / df;
+  const mse2 = sse2 / df;
+
+  const fStat = mse1 > 1e-12 ? mse2 / mse1 : 1.0;
   const pValue = fPValue(fStat, df, df);
   const passed = pValue > 0.05;
 
@@ -360,8 +422,8 @@ export function computeGoldfeldQuandt(
     df2: df,
     passed,
     details: passed
-      ? `Nilai Sig. (${pValue.toFixed(4)}) > 0.05: varians residual homogen antar-kelompok (GQ F=${fStat.toFixed(3)}).`
-      : `Nilai Sig. (${pValue.toFixed(4)}) <= 0.05: terindikasi perbedaan varians residual antar-kelompok (GQ F=${fStat.toFixed(3)}).`
+      ? `Nilai Sig. (${pValue.toFixed(4)}) > 0.05: varians residual homogen antar-kelompok terurut (GQ F=${fStat.toFixed(3)}, df=${df},${df}).`
+      : `Nilai Sig. (${pValue.toFixed(4)}) <= 0.05: terindikasi heteroskedastisitas antar-kelompok terurut (GQ F=${fStat.toFixed(3)}, df=${df},${df}).`
   };
 }
 
@@ -468,22 +530,26 @@ export function computeHarveyCollier(
   const wRec: number[] = [];
   for (let r = p; r < validN; r++) {
     const subX = safeItems.slice(0, r).map(item => item.row);
+    const subE = safeItems.slice(0, r).map(item => [item.e]);
     const xr = safeItems[r].row;
-    let f_r = 1.0;
     try {
       const XT = matTranspose(subX);
       const invXTX = matInverse(matMul(XT, subX));
+      // Identitas eksak recursive residual: delta_{r-1} = beta_{r-1} - beta_OLS, sehingga e_r - x_r' delta_{r-1} = y_r - x_r' beta_{r-1}
+      const deltaPrev = matMul(invXTX, matMul(XT, subE)).map(v => v[0]);
+      let predDiff = 0;
       let quad = 0;
       for (let i = 0; i < p; i++) {
+        predDiff += xr[i] * deltaPrev[i];
         for (let j = 0; j < p; j++) {
           quad += xr[i] * invXTX[i][j] * xr[j];
         }
       }
-      f_r = Math.sqrt(Math.max(1.0, 1.0 + quad));
+      const f_r = Math.sqrt(Math.max(1.0, 1.0 + quad));
+      wRec.push((safeItems[r].e - predDiff) / f_r);
     } catch {
-      f_r = 1.0;
+      // Skip rank-deficient early prefix steps
     }
-    wRec.push(safeItems[r].e / f_r);
   }
 
   const m = wRec.length;

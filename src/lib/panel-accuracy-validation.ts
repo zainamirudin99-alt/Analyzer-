@@ -14,6 +14,7 @@ import {
   PanelDataset,
   ReferenceSourceAudit
 } from './panel-accuracy-types';
+import { parseLocalizedNumber } from './number-parser';
 
 export const DEFAULT_ACCURACY_PREPROCESSING: AccuracyPreprocessingOptions = {
   dropDuplicateCityYear: false,
@@ -34,15 +35,7 @@ export function sanitizeSpreadsheetText(val: unknown): string {
 }
 
 export function parseNumericCell(val: unknown): number | null {
-  if (val === null || val === undefined) return null;
-  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
-  const raw = String(val).trim();
-  if (!raw || /^(na|n\/a|null|nan|-|\.|#n\/a)$/i.test(raw)) return null;
-  const normalized =
-    raw.includes(',') && !raw.includes('.')
-      ? raw.replace(',', '.')
-      : raw.replace(/,/g, '');
-  const num = Number(normalized);
+  const num = parseLocalizedNumber(val);
   return Number.isFinite(num) ? num : null;
 }
 

@@ -35,20 +35,22 @@ export function detectPollutantSpecies(src: MsmaSourceConfig): string {
 }
 
 function resolveExactMetricSlope(fromUnit: string, toUnit: string): number | null {
-  const f = fromUnit.trim().toLowerCase();
-  const t = toUnit.trim().toLowerCase();
+  const fRaw = fromUnit.trim();
+  const tRaw = toUnit.trim();
+  const f = fRaw.toLowerCase();
+  const t = tRaw.toLowerCase();
   if (!f || !t || f === t) return 1;
 
-  const massFactorToKt = (u: string): number | null => {
-    if (/^(mt|tg|megaton|teragram)/i.test(u)) return 1000;
-    if (/^(kt|gg|kiloton|gigagram)/i.test(u)) return 1;
-    if (/^(t|ton|tonne|mg)(\s|\/|$)/i.test(u)) return 0.001;
-    if (/^(kg)(\s|\/|$)/i.test(u)) return 1e-6;
+  // Periksa konsentrasi massa/volume (mg/m3 vs ug/m3) sebelum massa murni
+  const partFactorToUg = (u: string): number | null => {
+    if (/mg\/m3|mg\/m³/.test(u)) return 1000;
+    if (/ug\/m3|ug\/m³|µg\/m³|µg\/m3|μg\/m³|μg\/m3/.test(u)) return 1;
     return null;
   };
-  const fMass = massFactorToKt(f);
-  const tMass = massFactorToKt(t);
-  if (fMass !== null && tMass !== null) return fMass / tMass;
+  const fPart = partFactorToUg(f);
+  const tPart = partFactorToUg(t);
+  if (fPart !== null && tPart !== null) return fPart / tPart;
+  if (fPart !== null || tPart !== null) return null;
 
   const concFactorToPpm = (u: string): number | null => {
     if (/\bppm\b/.test(u)) return 1;
@@ -58,15 +60,18 @@ function resolveExactMetricSlope(fromUnit: string, toUnit: string): number | nul
   const fConc = concFactorToPpm(f);
   const tConc = concFactorToPpm(t);
   if (fConc !== null && tConc !== null) return fConc / tConc;
+  if (fConc !== null || tConc !== null) return null;
 
-  const partFactorToUg = (u: string): number | null => {
-    if (/mg\/m3|mg\/m³/.test(u)) return 1000;
-    if (/ug\/m3|µg\/m³|µg\/m3/.test(u)) return 1;
+  const massFactorToKt = (uLower: string, uRaw: string): number | null => {
+    if (/^(mt|tg|megaton|teragram)/i.test(uLower)) return 1000;
+    if (/^(kt|gg|kiloton|gigagram)/i.test(uLower)) return 1;
+    if (/^Mg(\s|\/|$)/.test(uRaw) || /^(t|ton|tonne|megagram)(\s|\/|$)/i.test(uLower)) return 0.001;
+    if (/^(kg)(\s|\/|$)/i.test(uLower)) return 1e-6;
     return null;
   };
-  const fPart = partFactorToUg(f);
-  const tPart = partFactorToUg(t);
-  if (fPart !== null && tPart !== null) return fPart / tPart;
+  const fMass = massFactorToKt(f, fRaw);
+  const tMass = massFactorToKt(t, tRaw);
+  if (fMass !== null && tMass !== null) return fMass / tMass;
 
   return null;
 }

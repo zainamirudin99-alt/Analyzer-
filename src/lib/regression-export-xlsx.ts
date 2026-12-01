@@ -578,8 +578,8 @@ export function generateContingencyXLSX(options: {
   XLSX.utils.book_append_sheet(wb, createAutoSizedSheet(summaryRows), 'Ringkasan_Kontingensi');
 
   const crossRows: any[][] = [
-    [`CROSSTABULATION: ${c.rowVar} * ${c.colVar}`],
-    [c.rowVar, 'Metrik', ...c.colCategories.map(sanitizeCellValue), 'Total']
+    [sanitizeCellValue(`CROSSTABULATION: ${c.rowVar} * ${c.colVar}`)],
+    [sanitizeCellValue(c.rowVar), 'Metrik', ...c.colCategories.map(sanitizeCellValue), 'Total']
   ];
   c.rowCategories.forEach((rCat, rIdx) => {
     crossRows.push([sanitizeCellValue(rCat), 'Count', ...c.cells[rIdx].map(cell => cell.observed), c.rowTotals[rIdx].count]);

@@ -447,8 +447,22 @@ export function generateOption3PDF(
   };
   const pushMono = (t: string) => {
     t.split('\n').forEach(raw => {
-      const chunks = raw.length <= 94 ? [raw] : [raw.slice(0, 94), `  ${raw.slice(94, 184)}`];
-      chunks.forEach(c => lines.push({ kind: 'mono', text: c, font: 'F3', size: 7.4, leading: 10 }));
+      if (raw.length <= 94) {
+        lines.push({ kind: 'mono', text: raw, font: 'F3', size: 7.4, leading: 10 });
+        return;
+      }
+      lines.push({ kind: 'mono', text: raw.slice(0, 94), font: 'F3', size: 7.4, leading: 10 });
+      let offset = 94;
+      while (offset < raw.length) {
+        lines.push({
+          kind: 'mono',
+          text: `  ${raw.slice(offset, offset + 92)}`,
+          font: 'F3',
+          size: 7.4,
+          leading: 10
+        });
+        offset += 92;
+      }
     });
   };
 

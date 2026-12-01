@@ -105,8 +105,11 @@ export function decryptSettings(payload: string | null): Record<string, string> 
     process.env.AUTH_SECRET,
     process.env.SERVICE_ROLE,
     process.env.SUPABASE_SERVICE_ROLE_KEY,
+    process.env.GEMINI_API_KEY,
+    // Legacy read-only decryption fallbacks for accounts created before AUTH_SECRET hardening
     process.env.API_ANON,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+    process.env.NODE_ENV !== 'production' ? 'analyzer-dev-hmac-secret-local-only' : undefined,
     'analyzer-hmac-secret-key-2026'
   ].filter(Boolean) as string[];
 
@@ -219,11 +222,12 @@ async function saveUserToAppSettings(user: AppUserRecord): Promise<boolean> {
   }
 }
 
-export async function findUserByUsername(username: string, req?: RequestWithHeaders | null): Promise<AppUserRecord | null> {
+export async function findUserByUsername(username: string, _req?: RequestWithHeaders | null): Promise<AppUserRecord | null> {
   const clean = normalizeUsername(username);
   if (!clean) return null;
 
-  const supabase = getSupabaseServerClient(req);
+  // Selalu gunakan instance Supabase server utama untuk autentikasi akun (cegah tenant DB injection via x-supabase-url)
+  const supabase = getSupabaseServerClient();
   if (supabase) {
     // 1. Coba dari tabel public.app_users (hanya panggil kolom yang pasti ada di database)
     try {
@@ -260,9 +264,9 @@ export async function findUserByUsername(username: string, req?: RequestWithHead
   return (await readLocalStore()).find(u => u.username === clean) || memoryUsersFallback.get(clean) || null;
 }
 
-export async function findUserById(id: string, usernameHint?: string, req?: RequestWithHeaders | null): Promise<AppUserRecord | null> {
+export async function findUserById(id: string, usernameHint?: string, _req?: RequestWithHeaders | null): Promise<AppUserRecord | null> {
   const cleanHint = usernameHint ? normalizeUsername(usernameHint) : undefined;
-  const supabase = getSupabaseServerClient(req);
+  const supabase = getSupabaseServerClient();
   if (supabase) {
     try {
       const { data, error } = await supabase
@@ -318,11 +322,11 @@ export async function findUserById(id: string, usernameHint?: string, req?: Requ
   );
 }
 
-export async function createUser(username: string, rawPassword: string, req?: RequestWithHeaders | null): Promise<AppUserRecord> {
+export async function createUser(username: string, rawPassword: string, _req?: RequestWithHeaders | null): Promise<AppUserRecord> {
   const cleanUsername = normalizeUsername(username);
   validateCredentials(cleanUsername, rawPassword);
 
-  const existing = await findUserByUsername(cleanUsername, req);
+  const existing = await findUserByUsername(cleanUsername);
   if (existing) {
     throw new AuthError('Username sudah terdaftar. Silakan langsung Login atau pilih username lain.', 409);
   }
@@ -331,7 +335,7 @@ export async function createUser(username: string, rawPassword: string, req?: Re
   const passwordHash = await hashPassword(rawPassword);
   let resolvedId = randomUUID();
 
-  const supabase = getSupabaseServerClient(req);
+  const supabase = getSupabaseServerClient();
   let savedInSupabaseAuth = false;
   let savedInAppUsersTable = false;
   let savedInAppSettings = false;
@@ -431,7 +435,7 @@ export async function createUser(username: string, rawPassword: string, req?: Re
         lastSupabaseError
       });
       throw new AuthError(
-        `Gagal menyimpan akun ke Supabase (${lastSupabaseError || 'Tabel app_users atau app_settings belum siap'}). Silakan pastikan RLS dinonaktifkan atau jalankan script SQL migrasi app_users di Supabase SQL Editor.`,
+        `Gagal menyimpan akun ke Supabase (${lastSupabaseError || 'Tabel app_users atau app_settings belum siap'}). Pastikan SUPABASE_SERVICE_ROLE_KEY terkonfigurasi di server dan skema app_users telah dimigrasi.`,
         500
       );
     }
@@ -456,15 +460,15 @@ export async function createUser(username: string, rawPassword: string, req?: Re
   return record;
 }
 
-export async function authenticateUser(username: string, rawPassword: string, req?: RequestWithHeaders | null): Promise<AppUserRecord> {
+export async function authenticateUser(username: string, rawPassword: string, _req?: RequestWithHeaders | null): Promise<AppUserRecord> {
   const cleanUsername = normalizeUsername(username);
   if (!cleanUsername || !rawPassword) {
     throw new AuthError('Username dan password wajib diisi.', 400);
   }
 
   // 1. Coba verifikasi dengan user yang ada di public.app_users atau public.app_settings
-  const existingUser = await findUserByUsername(cleanUsername, req);
-  const supabase = getSupabaseServerClient(req);
+  const existingUser = await findUserByUsername(cleanUsername);
+  const supabase = getSupabaseServerClient();
 
   if (existingUser && (await verifyPassword(rawPassword, existingUser.password_hash))) {
     // Pastikan user pasti tercatat di tabel public.app_users
@@ -539,11 +543,11 @@ export async function updateUser(
   id: string,
   patch: Partial<Pick<AppUserRecord, 'settings_encrypted' | 'last_login_at'>>,
   usernameHint?: string,
-  req?: RequestWithHeaders | null
+  _req?: RequestWithHeaders | null
 ): Promise<void> {
   const cleanHint = usernameHint ? normalizeUsername(usernameHint) : undefined;
   const now = new Date().toISOString();
-  const supabase = getSupabaseServerClient(req);
+  const supabase = getSupabaseServerClient();
 
   if (supabase) {
     try {
@@ -598,25 +602,27 @@ export async function updateUser(
       }
 
       if (!matchedUserId && cleanHint) {
-        // Baris BELUM ADA di app_users -> INSERT SEKARANG (hanya 4 kolom dasar)
+        // Hanya insert ke app_users jika memang ada password_hash yang valid dari app_settings
         if (!matchedPasswordHash) {
           const fromSettings = await readUserFromAppSettingsByUsername(cleanHint);
           if (fromSettings?.password_hash) matchedPasswordHash = fromSettings.password_hash;
         }
 
-        const insertRow: Record<string, any> = {
-          id,
-          username: cleanHint,
-          password_hash: matchedPasswordHash
-        };
-        if (patch.settings_encrypted !== undefined) {
-          insertRow.settings_encrypted = patch.settings_encrypted;
-        }
-        const { error: insErr } = await supabase
-          .from('app_users')
-          .upsert(insertRow, { onConflict: 'username' });
-        if (insErr) {
-          console.warn('[updateUser insert into app_users notice]:', insErr.message);
+        if (matchedPasswordHash) {
+          const insertRow: Record<string, any> = {
+            id,
+            username: cleanHint,
+            password_hash: matchedPasswordHash
+          };
+          if (patch.settings_encrypted !== undefined) {
+            insertRow.settings_encrypted = patch.settings_encrypted;
+          }
+          const { error: insErr } = await supabase
+            .from('app_users')
+            .upsert(insertRow, { onConflict: 'username' });
+          if (insErr) {
+            console.warn('[updateUser insert into app_users notice]:', insErr.message);
+          }
         }
       }
     } catch (tblEx) {
@@ -692,9 +698,10 @@ export async function getSessionFromRequest(req: NextRequest): Promise<SessionPa
 
 export async function attachSessionCookie(
   res: NextResponse,
-  user: AppUserRecord
+  user: AppUserRecord,
+  existingToken?: string
 ): Promise<{ response: NextResponse; token: string }> {
-  const token = await signSession(user.id, user.username);
+  const token = existingToken || (await signSession(user.id, user.username));
   res.cookies.set(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: 'lax',
@@ -706,7 +713,13 @@ export async function attachSessionCookie(
 }
 
 export function clearSessionCookie(res: NextResponse): NextResponse {
-  res.cookies.set(SESSION_COOKIE, '', { httpOnly: true, path: '/', maxAge: 0 });
+  res.cookies.set(SESSION_COOKIE, '', {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: 0
+  });
   return res;
 }
 

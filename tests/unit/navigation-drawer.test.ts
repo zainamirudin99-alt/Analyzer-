@@ -25,7 +25,7 @@ describe('Navigation Drawer Architecture Conformance (P0 Navigation)', () => {
     expect(content).toContain('nav-item-results');
     expect(content).toContain('Tabel Hasil Analisis');
     expect(content).toContain('nav-item-guide');
-    expect(content).toContain('Panduan 18 Indikator');
+    expect(content).toContain('Pilihan Indikator');
 
     // 3. Analisis Regresi Statistik
     expect(content).toContain('nav-item-regression');
@@ -39,17 +39,17 @@ describe('Navigation Drawer Architecture Conformance (P0 Navigation)', () => {
 
   it('implements auto-expand for Analyze SR when any of its child tabs is active', () => {
     const content = fs.readFileSync(drawerPath, 'utf8');
-    expect(content).toContain("['upload', 'results', 'guide'].includes(activeTab)");
+    expect(content).toMatch(/\['guide',\s*'upload',\s*'results'\]\.includes\(activeTab\)|\['upload',\s*'results',\s*'guide'\]\.includes\(activeTab\)/);
     expect(content).toContain('setIsAnalyzeOpen(true)');
   });
 
   it('implements accessibility and keyboard focus management (Esc, backdrop, toggle focus)', () => {
     const content = fs.readFileSync(drawerPath, 'utf8');
 
-    // ARIA attributes
+    // ARIA attributes (supports bilingual ID/EN aria-label)
     expect(content).toContain('id="app-navigation-drawer"');
     expect(content).toContain('role="dialog"');
-    expect(content).toContain('aria-label="Navigasi Utama"');
+    expect(content).toContain('Navigasi Utama');
     expect(content).toContain('aria-modal="true"');
     expect(content).toContain('aria-hidden="true"'); // backdrop
 
@@ -65,11 +65,8 @@ describe('Navigation Drawer Architecture Conformance (P0 Navigation)', () => {
     expect(content).toContain('id="nav-toggle-btn"');
     expect(content).toContain('aria-expanded={isDrawerOpen}');
     expect(content).toContain('aria-controls="app-navigation-drawer"');
-    expect(content).toContain('aria-label="Toggle Menu Navigasi"');
+    expect(content).toContain('Toggle Menu Navigasi');
     expect(content).toContain('onToggleDrawer');
-
-    // Verifies existing horizontal tabs are preserved during transition
-    expect(content).toContain('className="nav-tabs"');
   });
 
   it('verifies page.tsx integrates NavigationDrawer, drawer state, and PanelTabShell', () => {

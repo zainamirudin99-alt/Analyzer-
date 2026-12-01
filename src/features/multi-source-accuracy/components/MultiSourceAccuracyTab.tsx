@@ -1527,22 +1527,30 @@ export const MultiSourceAccuracyTab: React.FC = () => {
                           {metaField.label}
                         </label>
                         <input
+                          key={`${src.id}-${metaField.key}-${src[metaField.key]}`}
                           id={`msma-src-${metaField.key}-${src.id}`}
                           type="text"
-                          value={src[metaField.key]}
-                          onChange={e =>
+                          defaultValue={src[metaField.key]}
+                          onBlur={e => {
+                            const nextVal = e.target.value;
+                            if (nextVal === src[metaField.key]) return;
                             commitChange(
                               prev => ({
                                 ...prev,
                                 sources: prev.sources.map(s =>
-                                  s.id === src.id ? { ...s, [metaField.key]: e.target.value } : s
+                                  s.id === src.id ? { ...s, [metaField.key]: nextVal } : s
                                 )
                               }),
                               3,
                               metaField.action,
-                              `${metaField.label} "${src.displayName}" diperbarui menjadi "${e.target.value}".`
-                            )
-                          }
+                              `${metaField.label} "${src.displayName}" diperbarui menjadi "${nextVal}".`
+                            );
+                          }}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              (e.currentTarget as HTMLInputElement).blur();
+                            }
+                          }}
                           style={{ width: '100%', minHeight: '42px', padding: '7px 10px', fontSize: '16px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)' }}
                         />
                       </div>

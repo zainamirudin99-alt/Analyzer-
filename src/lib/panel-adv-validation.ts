@@ -5,6 +5,7 @@
 // & Repeated-Measures Mixed-Effects Bland-Altman LoA (Parker et al., 2020)
 // ============================================================
 
+import { tPValue } from './regression-engine';
 import { createAdvRng, invStandardNormal } from './panel-adv-estimation';
 import { advMeanSd, advMedian } from './panel-adv-preprocessing';
 import {
@@ -33,18 +34,18 @@ export function normalTwoSidedP(zInput: number): number {
   return Math.max(0, Math.min(1, 2 * d * poly));
 }
 
-/** Student-t two-sided p-value via Cornish-Fisher normal equivalent for df >= 1 */
+/** Exact Student-t two-sided p-value (Cauchy for df=1, closed-form df=2, regularized beta for df>2) */
 export function studentTTwoSidedP(tStat: number, dfInput: number): number {
-  const df = Math.max(1, dfInput);
-  const t2 = tStat * tStat;
+  const df = Math.max(1, Math.round(dfInput));
+  if (!Number.isFinite(tStat)) return 0;
+  const absT = Math.abs(tStat);
   if (df === 1) {
-    return Math.max(0, Math.min(1, (2 / Math.PI) * Math.atan(1 / Math.max(1e-9, Math.abs(tStat)))));
+    return Math.max(0, Math.min(1, (2 / Math.PI) * Math.atan(1 / Math.max(1e-12, absT))));
   }
   if (df === 2) {
-    return Math.max(0, Math.min(1, 1 - Math.abs(tStat) / Math.sqrt(2 + t2)));
+    return Math.max(0, Math.min(1, 1 - absT / Math.sqrt(2 + absT * absT)));
   }
-  const zEq = Math.sqrt(df * Math.log(1 + t2 / df) * (1 - 1 / (2 * df)));
-  return normalTwoSidedP(zEq);
+  return Math.max(0, Math.min(1, tPValue(absT, df)));
 }
 
 function pearsonCorr(a: number[], b: number[]): number {
@@ -159,8 +160,13 @@ function runWildClusterBootstrapMeanDiff(
   if (G < 2) return 1;
 
   const clusterSumsActual = clusters.map(arr => arr.reduce((a, b) => a + b, 0));
+  const meanClusterSum = clusterSumsActual.reduce((s, v) => s + v, 0) / G;
+  const dofScale = G > 1 ? G / (G - 1) : 1;
   const obsDenom = Math.sqrt(
-    Math.max(1e-16, clusterSumsActual.reduce((s, v) => s + v * v, 0))
+    Math.max(
+      1e-16,
+      dofScale * clusterSumsActual.reduce((s, v) => s + (v - meanClusterSum) ** 2, 0)
+    )
   );
   const tObs = Math.abs((meanDiff * P) / obsDenom);
 
@@ -176,9 +182,9 @@ function runWildClusterBootstrapMeanDiff(
 
   const rng = createAdvRng(seed);
   let exceedCount = 0;
+  const bootScores = new Array<number>(G);
   for (let b = 0; b < replications; b++) {
     let numB = 0;
-    let denB = 0;
     for (let g = 0; g < G; g++) {
       const w =
         scheme === 'WEBB_SIX_POINT_WILD_CLUSTER'
@@ -186,11 +192,18 @@ function runWildClusterBootstrapMeanDiff(
           : rng.nextUniform() < 0.5
             ? -1
             : 1;
+      // Restricted wild score under H0 (clusterSumsActual[g] is already mean-centered at line 155)
       const wgSum = w * clusterSumsActual[g];
+      bootScores[g] = wgSum;
       numB += wgSum;
-      denB += wgSum * wgSum;
     }
-    const tBoot = Math.abs(numB) / Math.sqrt(Math.max(1e-16, denB));
+    let denB = 0;
+    for (let g = 0; g < G; g++) {
+      // Cluster-size weighted recentering for unbalanced panels (equals numB/G when balanced)
+      const d = bootScores[g] - (clusters[g].length / P) * numB;
+      denB += d * d;
+    }
+    const tBoot = Math.abs(numB) / Math.sqrt(Math.max(1e-16, dofScale * denB));
     if (tBoot >= tObs - 1e-12) exceedCount++;
   }
   return (exceedCount + 1) / (replications + 1);
@@ -474,16 +487,17 @@ export function runOption3ValidationAndAgreement(params: {
     };
   });
 
-  // Omnibus Pair FE statistic approximation across sources
+  // Omnibus Pair FE Wald-bound statistic across J - 1 independent degrees of freedom
   const maxContrastT = Math.max(
     ...rawContrasts.map(c => (c.seSelected > 1e-12 ? Math.abs(c.diffAbsErrorAminusB) / c.seSelected : 0)),
     0
   );
-  const pairFeOmnibusF = Number(((maxContrastT * maxContrastT) / Math.max(1, J > 2 ? 1.25 : 1)).toFixed(3));
+  const pairFeOmnibusF = Number(((maxContrastT * maxContrastT) / Math.max(1, J - 1)).toFixed(3));
+  const mContrasts = Math.max(1, rawContrasts.length);
   const minRawP = rawContrasts.length > 0 ? Math.min(...rawContrasts.map(c => c.pRawAsymptotic)) : 1;
   const minWildP = rawContrasts.length > 0 ? Math.min(...rawContrasts.map(c => c.pWildBootstrap)) : 1;
-  const pairFeOmnibusP = Number(Math.min(1, minRawP * Math.max(1, J - 1)).toFixed(5));
-  const pairFeOmnibusWildP = Number(Math.min(1, minWildP * Math.max(1, J - 1)).toFixed(5));
+  const pairFeOmnibusP = Number(Math.min(1, minRawP * mContrasts).toFixed(5));
+  const pairFeOmnibusWildP = Number(Math.min(1, minWildP * mContrasts).toFixed(5));
 
   // 3. Phase 5: Repeated-Measures Mixed-Effects Bland-Altman LoA (Bland & Altman, 2007; Parker et al., 2016, 2020) + Lin's CCC
   const repeatedMeasuresAgreement: AdvRepeatedMeasuresAgreementEntry[] = sources.map(src => {

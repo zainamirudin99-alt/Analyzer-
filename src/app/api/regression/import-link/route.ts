@@ -77,8 +77,7 @@ export async function POST(req: NextRequest) {
         originalName: `Google_Sheets_${downloadResult.spreadsheetId}.xlsx`,
         sizeBytes: downloadResult.buffer.length,
         sheetNames,
-        sheets: sheetsData,
-        fileBase64: downloadResult.buffer.toString('base64')
+        sheets: sheetsData
       }
     });
   } catch (err: any) {

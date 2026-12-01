@@ -10,11 +10,12 @@ import { testOpenAIConnection, DEFAULT_OPENAI_MODELS } from '@/lib/openai';
 import { testClaudeConnection, ALL_CLAUDE_MODELS, CLAUDE_EFFORT_CONFIGS, ClaudeEffortLevel } from '@/lib/claude';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 // GET: Cek status koneksi Supabase & Multi-AI Provider
 export async function GET(req: NextRequest) {
   try {
-    const defaultModel = (typeof process !== 'undefined' ? process.env.DEFAULT_GEMINI_MODEL : '') || 'gemini-3.7-flash';
+    const defaultModel = (typeof process !== 'undefined' ? process.env.DEFAULT_GEMINI_MODEL : '') || 'gemini-3.8-flash';
     const hasServerGeminiKey = Boolean(typeof process !== 'undefined' && process.env.GEMINI_API_KEY);
     const hasServerOpenAIKey = Boolean(typeof process !== 'undefined' && process.env.OPENAI_API_KEY);
     const hasServerClaudeKey = Boolean(typeof process !== 'undefined' && process.env.ANTHROPIC_API_KEY);
@@ -73,7 +74,7 @@ export async function GET(req: NextRequest) {
         },
         claude: {
           hasKey: hasServerClaudeKey,
-          defaultModel: 'claude-3-7-sonnet-20250219',
+          defaultModel: 'claude-sonnet-4-6',
           availableModels: ALL_CLAUDE_MODELS.map(m => m.id),
           defaultEffort: 'medium',
           availableEfforts: Object.values(CLAUDE_EFFORT_CONFIGS).map(e => ({
@@ -104,17 +105,21 @@ export async function POST(req: NextRequest) {
 
     // 1. Jalur Pengujian Anthropic Claude
     if (provider === 'claude') {
-      const testKey = (apiKey || (typeof process !== 'undefined' ? process.env.ANTHROPIC_API_KEY : '') || '').trim();
+      const hasCustomBase = Boolean(baseUrl && String(baseUrl).trim() && String(baseUrl).trim().replace(/\/+$/, '') !== 'https://api.anthropic.com/v1');
+      const envClaudeKey = !hasCustomBase && typeof process !== 'undefined' ? process.env.ANTHROPIC_API_KEY || '' : '';
+      const testKey = (apiKey || envClaudeKey).trim();
       if (!testKey) {
         return NextResponse.json({
           success: false,
-          error: 'API Key Claude belum diisi. Masukkan API Key dari Anthropic Console.'
+          error: hasCustomBase
+            ? 'API Key Claude wajib diisi saat menggunakan Base URL kustom.'
+            : 'API Key Claude belum diisi. Masukkan API Key dari Anthropic Console.'
         }, { status: 400 });
       }
 
       const result = await testClaudeConnection({
         apiKey: testKey,
-        model: model || 'claude-3-7-sonnet-20250219',
+        model: model || 'claude-sonnet-4-6',
         baseUrl: baseUrl || undefined,
         effort: effort || 'medium'
       });
@@ -124,11 +129,15 @@ export async function POST(req: NextRequest) {
 
     // 2. Jalur Pengujian OpenAI / Compatible
     if (provider === 'openai') {
-      const testKey = (apiKey || (typeof process !== 'undefined' ? process.env.OPENAI_API_KEY : '') || '').trim();
+      const hasCustomBase = Boolean(baseUrl && String(baseUrl).trim() && String(baseUrl).trim().replace(/\/+$/, '') !== 'https://api.openai.com/v1');
+      const envOpenAIKey = !hasCustomBase && typeof process !== 'undefined' ? process.env.OPENAI_API_KEY || '' : '';
+      const testKey = (apiKey || envOpenAIKey).trim();
       if (!testKey) {
         return NextResponse.json({
           success: false,
-          error: 'API Key OpenAI belum diisi. Masukkan API Key dari OpenAI / platform terkait.'
+          error: hasCustomBase
+            ? 'API Key OpenAI wajib diisi saat menggunakan Base URL kustom.'
+            : 'API Key OpenAI belum diisi. Masukkan API Key dari OpenAI / platform terkait.'
         }, { status: 400 });
       }
 
@@ -141,7 +150,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(result, { status: result.success ? 200 : 400 });
     }
 
-    // 2. Jalur Pengujian Google Gemini (Default)
+    // 3. Jalur Pengujian Google Gemini (Default)
     const testKey = (apiKey || (typeof process !== 'undefined' ? process.env.GEMINI_API_KEY : '') || '').trim();
 
     if (!testKey) {
@@ -151,13 +160,13 @@ export async function POST(req: NextRequest) {
       }, { status: 400 });
     }
 
-    const preferredModel = (model || 'gemini-3.7-flash').trim();
+    const preferredModel = (model || 'gemini-3.8-flash').trim();
 
     // Temukan daftar model yang aktif untuk API Key ini
     const discovered = await getAvailableModelsFromApi(testKey);
 
-    // 2. Susun antrian uji coba cerdas (mendukung gemini-3.8-flash, gemini-argon, dll. tanpa 404)
-    const testQueue = buildResilientModelQueue(preferredModel, discovered);
+    // Susun antrian uji coba teratas (maksimal 3 kandidat agar tidak melewati timeout Vercel)
+    const testQueue = buildResilientModelQueue(preferredModel, discovered).slice(0, 3);
 
     const testPayload = {
       contents: [{ parts: [{ text: 'Halo Gemini, konfirmasi status koneksi.' }] }],
@@ -169,27 +178,28 @@ export async function POST(req: NextRequest) {
     for (const m of testQueue) {
       try {
         console.log(`[Test Key] Mencoba koneksi dengan model: ${m}...`);
-        const response = await executeGeminiRequest(m, testKey, testPayload, 12000);
+        const response = await executeGeminiRequest(m, testKey, testPayload, 10000);
 
         if (response.ok) {
-          const isDirectOrAlias =
-            m === preferredModel ||
-            preferredModel.includes('3.') ||
-            preferredModel.includes('argon');
-          const msg = isDirectOrAlias
-            ? `Koneksi ke Google Gemini AI (${preferredModel}) BERHASIL 100%! 🚀 Model aktif dan siap menganalisis dokumen.`
-            : `Koneksi ke Google Gemini AI BERHASIL dengan model aktif: "${m}" 🚀.`;
+          const isExact = m === preferredModel;
+          const msg = isExact
+            ? `Koneksi ke Google Gemini AI (${m}) BERHASIL 100%! 🚀 Model aktif dan siap menganalisis dokumen.`
+            : `Koneksi ke Google Gemini AI BERHASIL melalui model aktif "${m}" (model pilihan "${preferredModel}" tidak tersedia untuk API key ini).`;
 
           return NextResponse.json({
             success: true,
             message: msg,
-            activeModel: isDirectOrAlias ? preferredModel : m,
+            activeModel: m,
+            requestedModel: preferredModel,
             availableModels: discovered
           });
         }
 
         const errText = await response.text();
         lastError = `HTTP ${response.status} (${m}): ${errText.substring(0, 200)}`;
+        if (response.status === 401 || response.status === 403) {
+          break;
+        }
       } catch (err: any) {
         lastError = err?.message || String(err);
       }

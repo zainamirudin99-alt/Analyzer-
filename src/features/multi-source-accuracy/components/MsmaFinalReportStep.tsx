@@ -100,7 +100,9 @@ export const MsmaFinalReportStep: React.FC<{
       setAiBusy(true);
       setAiNote(null);
       const savedKey =
-        typeof window !== 'undefined' ? window.localStorage.getItem('gemini_api_key') ?? '' : '';
+        typeof window !== 'undefined'
+          ? window.localStorage.getItem('custom_gemini_key') || window.localStorage.getItem('gemini_api_key') || ''
+          : '';
 
       const activeEsts =
         result.estimation.tcaResult?.estimates ?? result.estimation.multiSourceResult?.estimates ?? [];

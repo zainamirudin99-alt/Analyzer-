@@ -601,8 +601,14 @@ export function generateMsmaJournalPdfBuffer(
   };
   const mono = (t: string) => {
     t.split('\n').forEach(raw => {
-      const chunks = raw.length <= 92 ? [raw] : [raw.slice(0, 92), `  ${raw.slice(92, 182)}`];
-      chunks.forEach(c => lines.push({ text: c, font: 'F3', size: 7.4, leading: 10 }));
+      if (raw.length <= 92) {
+        lines.push({ text: raw, font: 'F3', size: 7.4, leading: 10 });
+        return;
+      }
+      lines.push({ text: raw.slice(0, 92), font: 'F3', size: 7.4, leading: 10 });
+      for (let offset = 92; offset < raw.length; offset += 90) {
+        lines.push({ text: `  ${raw.slice(offset, offset + 90)}`, font: 'F3', size: 7.4, leading: 10 });
+      }
     });
   };
 
@@ -707,7 +713,7 @@ export function generateMsmaJournalPdfBuffer(
       'BT',
       '/F1 7.5 Tf 0.35 0.42 0.48 rg',
       '1 0 0 1 48 804 Tm',
-      '(MULTI-SOURCE MEASUREMENT ACCURACY ANALYSIS — JOURNAL ARTICLE REPORT) Tj',
+      '(MULTI-SOURCE MEASUREMENT ACCURACY ANALYSIS - JOURNAL ARTICLE REPORT) Tj',
       `1 0 0 1 48 31 Tm`,
       `(${escapePdfAscii(datasetName)} | Page ${idx + 1} of ${pages.length}) Tj`,
       '0 0 0 rg'

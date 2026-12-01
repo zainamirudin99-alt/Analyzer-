@@ -10,31 +10,47 @@ export async function GET(req: NextRequest) {
     if (!session) {
       return NextResponse.json({ success: false, user: null }, { status: 401 });
     }
-    const user = await findUserById(session.uid, session.username, req);
+    const user = await findUserById(session.uid, session.username);
 
-    // Self-heal: Pastikan user selalu tercatat di tabel public.app_users Supabase
-    try {
-      const { getSupabaseServerClient, checkIsSupabaseConfigured } = await import('@/lib/supabase');
-      if (checkIsSupabaseConfigured(req)) {
-        const supabase = getSupabaseServerClient(req);
-        if (supabase) {
-          const { data: existingRow } = await supabase
-            .from('app_users')
-            .select('id')
-            .or(`id.eq.${session.uid},username.eq.${session.username}`)
-            .maybeSingle();
+    // Jika Supabase utama terkonfigurasi dan user tidak ditemukan di DB maupun local store,
+    // tolak sesi yang telah dicabut/dihapus daripada merekonstruksi akun kosong.
+    const { getSupabaseServerClient, isSupabaseServerConfigured } = await import('@/lib/supabase');
+    const supabase = isSupabaseServerConfigured ? getSupabaseServerClient() : null;
 
-          if (!existingRow) {
-            await supabase.from('app_users').upsert({
-              id: session.uid,
-              username: session.username,
-              password_hash: user?.password_hash || '',
-              settings_encrypted: user?.settings_encrypted || null
-            }, { onConflict: 'username' });
-          }
+    if (!user && supabase) {
+      const res = NextResponse.json({ success: false, user: null, error: 'Akun tidak ditemukan.' }, { status: 401 });
+      return clearSessionCookie(res);
+    }
+
+    // Self-heal aman: hanya sinkronkan ke public.app_users jika user memang punya password_hash sah
+    if (user && user.password_hash && supabase) {
+      try {
+        const { data: existingById } = await supabase
+          .from('app_users')
+          .select('id')
+          .eq('id', user.id)
+          .maybeSingle();
+
+        const { data: existingByName } = !existingById
+          ? await supabase
+              .from('app_users')
+              .select('id')
+              .eq('username', user.username)
+              .maybeSingle()
+          : { data: existingById };
+
+        if (!existingById && !existingByName) {
+          await supabase.from('app_users').upsert({
+            id: user.id,
+            username: user.username,
+            password_hash: user.password_hash,
+            settings_encrypted: user.settings_encrypted || null
+          }, { onConflict: 'username' });
         }
+      } catch (healErr) {
+        console.warn('[auth/me self-heal notice]:', healErr);
       }
-    } catch {}
+    }
 
     const resolvedUser = user || { id: session.uid, username: session.username };
     return NextResponse.json({

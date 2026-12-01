@@ -4,6 +4,9 @@
 // Panel Structure Advisory, and 12-Step Guided Workflow Engine
 // ============================================================
 
+import { parseLocalizedNumber } from './number-parser';
+import { tPValue } from './regression-engine';
+
 export type RegressionAnalysisPath = 
   | 'SLR_CROSS_SECTION'
   | 'MLR_CROSS_SECTION'
@@ -448,8 +451,8 @@ export function applyMissingValueFilter(
   const colStats: Record<string, { mean: number; median: number; sd: number }> = {};
   activeCols.forEach(col => {
     const validNums = rows
-      .map(r => Number(r[col]))
-      .filter(n => !isNaN(n) && isFinite(n) && n !== null && n !== undefined);
+      .map(r => parseLocalizedNumber(r[col]))
+      .filter(n => Number.isFinite(n));
     if (validNums.length > 0) {
       const mean = validNums.reduce((a, b) => a + b, 0) / validNums.length;
       const sorted = [...validNums].sort((a, b) => a - b);
@@ -512,16 +515,8 @@ export function calculateDescriptiveStatistics(
 ): DescriptiveStatisticItem[] {
   return columns.map(col => {
     const vals = rows
-      .map(r => {
-        const v = r[col];
-        if (typeof v === 'number') return v;
-        if (typeof v === 'string') {
-          const num = Number(v.replace(',', '.'));
-          return !isNaN(num) ? num : NaN;
-        }
-        return NaN;
-      })
-      .filter(v => !isNaN(v) && isFinite(v) && v !== null && v !== undefined);
+      .map(r => parseLocalizedNumber(r[col]))
+      .filter(v => Number.isFinite(v));
 
     const n = vals.length;
     if (n === 0) {
@@ -695,10 +690,10 @@ export function calculateCorrelationMatrix(
         return;
       }
 
-      // Pairwise non-null data points
+      // Pairwise non-null data points (gunakan parseLocalizedNumber agar null/"" tidak berubah jadi 0)
       const pairs = rows
-        .map(r => [Number(r[c1]), Number(r[c2])])
-        .filter(([x, y]) => !isNaN(x) && !isNaN(y) && isFinite(x) && isFinite(y));
+        .map(r => [parseLocalizedNumber(r[c1]), parseLocalizedNumber(r[c2])])
+        .filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
 
       const n = pairs.length;
       if (n < 3) {
@@ -808,10 +803,10 @@ export function calculateCorrelationMatrix(
       const tauB = denomTau > 0 ? (concordant - discordant) / denomTau : 0;
       kendallTauB[c1][c2] = Number(tauB.toFixed(4));
 
-      // t-stat for p-value: t = r * sqrt((n - 2)/(1 - r^2))
+      // t-stat for exact Student-t p-value (df = n - 2): t = r * sqrt((n - 2)/(1 - r^2))
       const rClamped = Math.min(Math.max(rPearson, -0.99999), 0.99999);
       const tStat = Math.abs(rClamped) * Math.sqrt((n - 2) / (1 - rClamped * rClamped));
-      const pVal = 2 * (1 - normalCdf(tStat));
+      const pVal = tPValue(tStat, Math.max(1, n - 2));
       pValues[c1][c2] = Number(pVal.toFixed(4));
     });
   });
@@ -895,7 +890,7 @@ export function calculatePartialCorrelation(
   const rPart = denX > 0 && denY > 0 ? Math.max(-0.9999, Math.min(0.9999, num / Math.sqrt(denX * denY))) : 0;
   const df = n - m - 2;
   const tStat = (rPart * Math.sqrt(df)) / Math.sqrt(1 - rPart * rPart);
-  const pVal = 2 * (1 - normalCdf(Math.abs(tStat)));
+  const pVal = tPValue(tStat, Math.max(1, df));
 
   const zF = 0.5 * Math.log((1 + rPart) / (1 - rPart));
   const seZ = 1 / Math.sqrt(Math.max(1, n - m - 3));
@@ -923,8 +918,12 @@ export function calculatePointBiserialCorrelation(
   continuousCol: string
 ): { rpb: number; tStat: number; df: number; pValue: number; group0Mean: number; group1Mean: number } {
   const pairs = rows
-    .filter(r => r[binaryCol] !== null && r[binaryCol] !== undefined && r[binaryCol] !== '' && !isNaN(Number(r[continuousCol])))
-    .map(r => ({ b: String(r[binaryCol]).trim(), y: Number(r[continuousCol]) }));
+    .map(r => ({
+      bRaw: r[binaryCol],
+      y: parseLocalizedNumber(r[continuousCol])
+    }))
+    .filter(p => p.bRaw !== null && p.bRaw !== undefined && String(p.bRaw).trim() !== '' && Number.isFinite(p.y))
+    .map(p => ({ b: String(p.bRaw).trim(), y: p.y }));
 
   const uniqueGroups = Array.from(new Set(pairs.map(p => p.b))).sort();
   if (uniqueGroups.length !== 2 || pairs.length < 4) {
@@ -946,7 +945,7 @@ export function calculatePointBiserialCorrelation(
   const rClamp = Math.max(-0.9999, Math.min(0.9999, rpb));
   const df = n - 2;
   const tStat = (rClamp * Math.sqrt(df)) / Math.sqrt(1 - rClamp * rClamp);
-  const pVal = 2 * (1 - normalCdf(Math.abs(tStat)));
+  const pVal = tPValue(tStat, Math.max(1, df));
 
   return {
     rpb: Number(rpb.toFixed(4)),
@@ -989,8 +988,8 @@ export function generateVisualChartData(
   timeCol?: string
 ): VisualChartData {
   const vals = rows
-    .map(r => Number(r[targetCol]))
-    .filter(n => !isNaN(n) && n !== null && n !== undefined)
+    .map(r => parseLocalizedNumber(r[targetCol]))
+    .filter(n => Number.isFinite(n))
     .sort((a, b) => a - b);
 
   const n = vals.length;

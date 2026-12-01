@@ -284,6 +284,11 @@ export const RegressionTab: React.FC<RegressionTabProps> = () => {
     const names = sheets.map((s: any) => s.sheetName);
     setSheetsList(names);
     setAvailableSheetsData(sheets);
+    setFitResult(null);
+    setMraResult(null);
+    setContingencyResult(null);
+    setFitError(null);
+    setValidationSummary(null);
     if (sheets.length > 0) {
       const first = sheets[0];
       const rows = first.allRows || first.previewRows || [];
@@ -297,6 +302,11 @@ export const RegressionTab: React.FC<RegressionTabProps> = () => {
 
   const selectSheetByName = (sheetName: string) => {
     setSelectedSheet(sheetName);
+    setFitResult(null);
+    setMraResult(null);
+    setContingencyResult(null);
+    setFitError(null);
+    setValidationSummary(null);
     const targetSheet = availableSheetsData.find((s: any) => s.sheetName === sheetName);
     if (targetSheet) {
       const rows = targetSheet.allRows || targetSheet.previewRows || [];
@@ -504,7 +514,8 @@ export const RegressionTab: React.FC<RegressionTabProps> = () => {
             alpha,
             ciLevel,
             missingPolicy,
-            refCategories
+            refCategories,
+            entryMethod
           })
         });
         const contentType = res.headers.get('content-type') || '';
@@ -962,7 +973,12 @@ export const RegressionTab: React.FC<RegressionTabProps> = () => {
 
                 <button
                   type="button"
-                  onClick={() => setIsTimeSeries(true)}
+                  onClick={() => {
+                    setIsTimeSeries(true);
+                    if (analysisMethod === 'Contingency') {
+                      setAnalysisMethod('MLR');
+                    }
+                  }}
                   style={{
                     minHeight: '110px',
                     textAlign: 'left',

@@ -231,6 +231,12 @@ export function fitPairFixedEffectsModel(
     val: aeMatrix[p][0]
   }));
   const baseCluster = computeCityClusterMeanSe(baseAeItems);
+  const baseDk = computeDriscollKraayDiffSe(
+    completeCaseObservations.map((o, p) => ({
+      year: o.year,
+      diff: aeMatrix[p][0]
+    }))
+  );
   const tCrit = studentTCritical95(dfCluster);
 
   const coefficients: PairFixedEffectsCoefficient[] = comparisonSources.map((cs, m) => {
@@ -243,7 +249,7 @@ export function fitPairFixedEffectsModel(
         meanAe: maeByIdx[0],
         betaDiffVsBaseline: 0,
         seCluster: baseCluster.seCluster,
-        seDriscollKraay: baseCluster.seCluster,
+        seDriscollKraay: baseDk.seDk,
         tStat: 0,
         pValue: 1,
         ciLower: Math.max(0, maeByIdx[0] - tCrit * baseCluster.seCluster),

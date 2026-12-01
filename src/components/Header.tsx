@@ -80,20 +80,21 @@ export const Header: React.FC<HeaderProps> = ({
 
         {currentUser && (
           <div
+            className="header-user-pill"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
               gap: '8px',
-              background: 'rgba(255, 255, 255, 0.14)',
-              border: '1px solid rgba(255, 255, 255, 0.25)',
+              background: 'var(--surface-muted)',
+              border: '1.5px solid var(--border)',
               borderRadius: '999px',
-              padding: '5px 6px 5px 12px',
-              color: '#ffffff',
+              padding: '4px 6px 4px 12px',
+              color: 'var(--text)',
               fontSize: '12.5px',
               fontWeight: 700
             }}
           >
-            <User size={14} />
+            <User size={14} style={{ color: 'var(--primary)' }} />
             <span>{currentUser.username}</span>
             {onLogout && (
               <button
@@ -104,9 +105,9 @@ export const Header: React.FC<HeaderProps> = ({
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '4px',
-                  background: 'rgba(0, 0, 0, 0.28)',
-                  color: '#ffffff',
-                  border: '1px solid rgba(255, 255, 255, 0.2)',
+                  background: 'var(--bg-elevated)',
+                  color: 'var(--text)',
+                  border: '1px solid var(--border)',
                   borderRadius: '999px',
                   padding: '4px 10px',
                   fontSize: '11.5px',

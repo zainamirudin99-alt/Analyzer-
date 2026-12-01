@@ -103,7 +103,7 @@ export function generateResultsExcelWorkbook(options: ResultsExportOptions): Uin
     'No',
     isEn ? 'Company Code' : 'Kode Emiten',
     isEn ? 'Fiscal Year' : 'Tahun Fiskal',
-    ...options.indicators.map(i => i.code),
+    ...options.indicators.map(i => sanitizeString(i.code)),
     isEn ? 'Total Score' : 'Total Skor',
     isEn ? 'Disclosure Level' : 'Tingkat Pengungkapan',
     isEn ? 'File Name' : 'Nama File',
@@ -189,9 +189,9 @@ export function generateResultsExcelWorkbook(options: ResultsExportOptions): Uin
   sheet3Rows.push([isEn ? 'Average Score' : 'Rata-Rata Skor', options.stats?.avg ?? '-']);
   sheet3Rows.push([isEn ? 'Highest Score' : 'Skor Tertinggi', options.stats?.max ?? '-']);
   sheet3Rows.push([isEn ? 'Lowest Score' : 'Skor Terendah', options.stats?.min ?? '-']);
-  sheet3Rows.push([isEn ? 'Selected Indicator Preset' : 'Pilihan Indikator Terpilih', options.presetName]);
+  sheet3Rows.push([isEn ? 'Selected Indicator Preset' : 'Pilihan Indikator Terpilih', sanitizeString(options.presetName)]);
   sheet3Rows.push([isEn ? 'Total Indicators in Preset' : 'Jumlah Indikator dalam Preset', options.indicators.length]);
-  sheet3Rows.push([isEn ? 'Rubric Assessment Type' : 'Jenis Rubrik Penilaian', options.rubricType || '-']);
+  sheet3Rows.push([isEn ? 'Rubric Assessment Type' : 'Jenis Rubrik Penilaian', sanitizeString(options.rubricType || '-')]);
   sheet3Rows.push([isEn ? 'Export Timestamp' : 'Waktu Ekspor', new Date().toLocaleString()]);
 
   const ws3 = XLSX.utils.aoa_to_sheet(sheet3Rows);
@@ -544,10 +544,30 @@ export async function generateResultsDocxDocument(
     ]
   });
 
+  if (typeof window !== 'undefined' && typeof Packer.toBlob === 'function') {
+    return Packer.toBlob(doc);
+  }
   const buffer = await Packer.toBuffer(doc);
   return new Blob([new Uint8Array(buffer)], {
     type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
   });
+}
+
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeClipboardCell(raw: unknown): string {
+  const s = String(raw ?? '');
+  const startsDangerous = /^[\t\r=+\-@]/.test(s) || /^[=+\-@]/.test(s.trimStart());
+  // Prevent TSV column/row injection via embedded tabs or newlines
+  const flattened = s.replace(/[\t\r\n]+/g, ' ');
+  return startsDangerous ? `'${flattened}` : flattened;
 }
 
 // ------------------------------------------------------------
@@ -559,28 +579,37 @@ export function generateResultsSpreadsheetClipboard(options: ResultsExportOption
 } {
   const isEn = options.lang === 'en';
 
-  // 1. TSV FORMAT (Fallback and standard tab-delimited paste)
+  // 1. TSV FORMAT (Fallback and standard tab-delimited paste, formula-sanitized)
   const tsvHeaders = [
     'No',
     isEn ? 'Code' : 'Kode',
     isEn ? 'Years' : 'Tahun',
-    ...options.indicators.map(i => i.code),
+    ...options.indicators.map(i => sanitizeClipboardCell(i.code)),
     'TOTAL',
     'Level'
   ];
 
   const tsvRows = options.rows.map((r, idx) => {
-    const scores = options.indicators.map(ind => r.scores[ind.code] ?? r.scores[ind.code.toLowerCase()] ?? '-');
-    return [idx + 1, r.company_code, r.fiscal_year, ...scores, r.total_score, r.disclosure_level || '-'].join('\t');
+    const scores = options.indicators.map(ind =>
+      sanitizeClipboardCell(r.scores[ind.code] ?? r.scores[ind.code.toLowerCase()] ?? '-')
+    );
+    return [
+      idx + 1,
+      sanitizeClipboardCell(r.company_code),
+      sanitizeClipboardCell(r.fiscal_year),
+      ...scores,
+      sanitizeClipboardCell(r.total_score),
+      sanitizeClipboardCell(r.disclosure_level || '-')
+    ].join('\t');
   });
 
   const tsv = [tsvHeaders.join('\t'), ...tsvRows].join('\n');
 
-  // 2. HTML TABLE FORMAT (With CSS styles for beautiful Google Sheets / Excel paste)
+  // 2. HTML TABLE FORMAT (HTML-escaped & formula-sanitized for safe Google Sheets / Excel paste)
   const headerThs = tsvHeaders
     .map(
       h =>
-        `<th style="background-color:#0f766e; color:#ffffff; font-weight:bold; padding:8px 12px; border:1px solid #cbd5e1; text-align:center;">${h}</th>`
+        `<th style="background-color:#0f766e; color:#ffffff; font-weight:bold; padding:8px 12px; border:1px solid #cbd5e1; text-align:center;">${escapeHtml(h)}</th>`
     )
     .join('');
 
@@ -591,19 +620,19 @@ export function generateResultsSpreadsheetClipboard(options: ResultsExportOption
       const scores = options.indicators
         .map(
           ind =>
-            `<td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${
-              r.scores[ind.code] ?? r.scores[ind.code.toLowerCase()] ?? '-'
-            }</td>`
+            `<td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${escapeHtml(
+              sanitizeClipboardCell(r.scores[ind.code] ?? r.scores[ind.code.toLowerCase()] ?? '-')
+            )}</td>`
         )
         .join('');
 
       return `<tr style="background-color:${bg};">
         <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${idx + 1}</td>
-        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center; font-weight:bold;">${r.company_code}</td>
-        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${r.fiscal_year}</td>
+        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center; font-weight:bold;">${escapeHtml(sanitizeClipboardCell(r.company_code))}</td>
+        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${escapeHtml(sanitizeClipboardCell(r.fiscal_year))}</td>
         ${scores}
-        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center; font-weight:bold; color:#0f766e;">${r.total_score}</td>
-        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${r.disclosure_level || '-'}</td>
+        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center; font-weight:bold; color:#0f766e;">${escapeHtml(sanitizeClipboardCell(r.total_score))}</td>
+        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${escapeHtml(sanitizeClipboardCell(r.disclosure_level || '-'))}</td>
       </tr>`;
     })
     .join('');
@@ -644,7 +673,7 @@ export function generateResultsGoogleDocsHtml(options: ResultsExportOptions): st
   const headerThs = tableHeaders
     .map(
       h =>
-        `<th style="background-color:#0f766e; color:#ffffff; font-weight:bold; padding:8px 10px; border:1px solid #cbd5e1; text-align:center;">${h}</th>`
+        `<th style="background-color:#0f766e; color:#ffffff; font-weight:bold; padding:8px 10px; border:1px solid #cbd5e1; text-align:center;">${escapeHtml(h)}</th>`
     )
     .join('');
 
@@ -655,19 +684,19 @@ export function generateResultsGoogleDocsHtml(options: ResultsExportOptions): st
       const scores = options.indicators
         .map(
           ind =>
-            `<td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${
+            `<td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${escapeHtml(
               r.scores[ind.code] ?? r.scores[ind.code.toLowerCase()] ?? '-'
-            }</td>`
+            )}</td>`
         )
         .join('');
 
       return `<tr style="background-color:${bg};">
         <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${idx + 1}</td>
-        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center; font-weight:bold;">${r.company_code}</td>
-        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${r.fiscal_year}</td>
+        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center; font-weight:bold;">${escapeHtml(r.company_code)}</td>
+        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${escapeHtml(r.fiscal_year)}</td>
         ${scores}
-        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center; font-weight:bold; color:#0f766e;">${r.total_score}</td>
-        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${r.disclosure_level || '-'}</td>
+        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center; font-weight:bold; color:#0f766e;">${escapeHtml(r.total_score)}</td>
+        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${escapeHtml(r.disclosure_level || '-')}</td>
       </tr>`;
     })
     .join('');
@@ -679,11 +708,11 @@ export function generateResultsGoogleDocsHtml(options: ResultsExportOptions): st
       const bg = isZebra ? '#f8fafc' : '#ffffff';
       return `<tr style="background-color:${bg};">
         <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center;">${idx + 1}</td>
-        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center; font-weight:bold;">${ind.code}</td>
-        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:left;">${ind.group || (isEn ? 'General' : 'Umum')}</td>
+        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:center; font-weight:bold;">${escapeHtml(ind.code)}</td>
+        <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:left;">${escapeHtml(ind.group || (isEn ? 'General' : 'Umum'))}</td>
         <td style="padding:6px 10px; border:1px solid #cbd5e1; text-align:left;">
-          <strong>${ind.title}</strong>
-          ${ind.fullDesc ? `<br><span style="color:#64748b; font-size:9.5pt;">${ind.fullDesc}</span>` : ''}
+          <strong>${escapeHtml(ind.title)}</strong>
+          ${ind.fullDesc ? `<br><span style="color:#64748b; font-size:9.5pt;">${escapeHtml(ind.fullDesc)}</span>` : ''}
         </td>
       </tr>`;
     })
@@ -695,19 +724,19 @@ export function generateResultsGoogleDocsHtml(options: ResultsExportOptions): st
     ${isEn ? 'DISCLOSURE ANALYSIS RESULTS REPORT' : 'LAPORAN HASIL ANALISIS PENGUNGKAPAN'}
   </h1>
   <p style="text-align: center; color: #64748b; font-size: 10.5pt; margin-top: 0; margin-bottom: 18px;">
-    ANALYZER(?) — AI Document & Indicator Assessment
+    ANALYZER(?) — AI Document &amp; Indicator Assessment
   </p>
 
   <!-- Summary Box Table -->
   <table style="width: 100%; border-collapse: collapse; margin-bottom: 22px; background-color: #f0fdf4; border: 1.5px solid #86efac; border-radius: 6px;">
     <tr>
       <td style="padding: 10px 14px; border-right: 1px solid #bbf7d0; vertical-align: top; width: 50%;">
-        <p style="margin: 0 0 5px 0; font-size: 10.5pt;"><strong>${isEn ? 'Standard Indicator Preset' : 'Standar Pilihan Indikator'}:</strong> ${options.presetName} (${options.indicators.length} ${isEn ? 'Indicators' : 'Indikator'})</p>
-        <p style="margin: 0; font-size: 10pt; color: #334155;"><strong>${isEn ? 'Rubric Type' : 'Jenis Rubrik'}:</strong> ${options.rubricType || '-'}</p>
+        <p style="margin: 0 0 5px 0; font-size: 10.5pt;"><strong>${isEn ? 'Standard Indicator Preset' : 'Standar Pilihan Indikator'}:</strong> ${escapeHtml(options.presetName)} (${options.indicators.length} ${isEn ? 'Indicators' : 'Indikator'})</p>
+        <p style="margin: 0; font-size: 10pt; color: #334155;"><strong>${isEn ? 'Rubric Type' : 'Jenis Rubrik'}:</strong> ${escapeHtml(options.rubricType || '-')}</p>
       </td>
       <td style="padding: 10px 14px; vertical-align: top; width: 50%;">
         <p style="margin: 0 0 5px 0; font-size: 10.5pt;"><strong>${isEn ? 'Total Analyzed Reports' : 'Total Laporan Dianalisis'}:</strong> ${options.rows.length} ${isEn ? 'Reports' : 'Entri'}</p>
-        <p style="margin: 0; font-size: 10pt; color: #334155;"><strong>${isEn ? 'Average Score' : 'Rata-Rata Skor'}:</strong> ${options.stats?.avg ?? '-'} | <strong>${isEn ? 'Date' : 'Tanggal'}:</strong> ${dateStr}</p>
+        <p style="margin: 0; font-size: 10pt; color: #334155;"><strong>${isEn ? 'Average Score' : 'Rata-Rata Skor'}:</strong> ${escapeHtml(options.stats?.avg ?? '-')} | <strong>${isEn ? 'Date' : 'Tanggal'}:</strong> ${escapeHtml(dateStr)}</p>
       </td>
     </tr>
   </table>
@@ -759,7 +788,7 @@ export function generateResultsCSVString(options: ResultsExportOptions): string 
     isEn ? 'Company Code' : 'Kode Emiten',
     isEn ? 'Fiscal Year' : 'Tahun Fiskal',
     isEn ? 'Preset Name' : 'Nama Preset',
-    ...options.indicators.map(i => i.code),
+    ...options.indicators.map(i => `"${sanitizeString(i.code).replace(/"/g, '""')}"`),
     isEn ? 'Total Score' : 'Total Skor',
     isEn ? 'Disclosure Level' : 'Tingkat Pengungkapan',
     isEn ? 'File Name' : 'Nama File',

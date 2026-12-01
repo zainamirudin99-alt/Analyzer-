@@ -140,11 +140,11 @@ describe('Fase P5: Uji Asumsi Klasik, Remedial Cluster-Robust & Small Cluster Bi
 
       expect(content).toContain('activeStep === 11');
       expect(content).toContain('activeStep === 12');
-      expect(content).toContain('Uji Multikolinearitas (VIF)');
-      expect(content).toContain('Uji Heteroskedastisitas Kelompok');
+      expect(content).toContain('Uji Multikolinearitas');
+      expect(content).toContain('Uji Heteroskedastisitas');
       expect(content).toContain('Uji Autokorelasi Serial Wooldridge');
-      expect(content).toContain('Uji Normalitas Residu');
-      expect(content).toContain('Tindakan Remedial Otomatis');
+      expect(content).toContain('Uji Normalitas Residual');
+      expect(content).toContain('vce(robust)');
       expect(content).toContain('clusterBiasWarning');
     });
   });

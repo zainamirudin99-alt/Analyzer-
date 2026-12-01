@@ -101,6 +101,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({ children }) => {
     events.forEach(ev => window.addEventListener(ev, schedulePushToAccount));
     return () => {
       events.forEach(ev => window.removeEventListener(ev, schedulePushToAccount));
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
     };
   }, [user, schedulePushToAccount]);
 
@@ -578,7 +582,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ children }) => {
 
             <div>
               <div className="auth-title-row">
-                <span className="auth-logo-title-main">ANALYZE</span>
+                <span className="auth-logo-title-main">ANALYZER</span>
                 <span className="auth-logo-title-mark">(?)</span>
               </div>
               <div

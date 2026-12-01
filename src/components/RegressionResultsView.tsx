@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import { OLSFitResult, runRegressionEngine, sampleStdDev, encodeCategoricalPredictors, tPValue } from '../lib/regression-engine';
+import { OLSFitResult, runRegressionEngine, sampleStdDev, encodeCategoricalPredictors, tPValue, tCriticalValue } from '../lib/regression-engine';
 import {
   getPermittedRemedials,
   detectOutliers,
@@ -219,7 +219,10 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
       rows.sort((a, b) => {
         const ta = a[timeCol];
         const tb = b[timeCol];
-        return String(ta).localeCompare(String(tb));
+        const na = Number(ta);
+        const nb = Number(tb);
+        if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+        return String(ta).localeCompare(String(tb), undefined, { numeric: true });
       });
     }
     return rows;
@@ -336,10 +339,13 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
     );
   }, [variables]);
 
-  // Advanced Assumptions (Jarque-Bera, White, Glejser, Goldfeld-Quandt, Ljung-Box)
+  // Advanced Assumptions (Jarque-Bera, White, Glejser, Goldfeld-Quandt, Ljung-Box) — full-precision residuals
   const advancedAssumptions = useMemo(() => {
     try {
-      const residuals = activeResult?.plots?.resVsFit?.map((p) => p.residual) || [];
+      const residuals =
+        activeResult?.rawResiduals && activeResult.rawResiduals.length > 0
+          ? activeResult.rawResiduals
+          : activeResult?.plots?.resVsFit?.map((p) => p.residual) || [];
       return computeAdvancedAssumptions(rawX, residuals);
     } catch (err) {
       console.warn('Advanced assumptions error:', err);
@@ -351,7 +357,10 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
   const tsDiagnostics = useMemo(() => {
     if (!isTimeSeries || rawY.length < 15) return null;
     try {
-      const residuals = activeResult?.plots?.resVsFit?.map((p) => p.residual) || [];
+      const residuals =
+        activeResult?.rawResiduals && activeResult.rawResiduals.length > 0
+          ? activeResult.rawResiduals
+          : activeResult?.plots?.resVsFit?.map((p) => p.residual) || [];
       return {
         adf: computeADF(rawY, 'constant', 4),
         kpss: computeKPSS(rawY, 'level', 4),
@@ -365,35 +374,40 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
     }
   }, [isTimeSeries, rawY, rawX, activeResult]);
 
-  // SPSS Validation Report
-  const spssValidationReport = useMemo(() => {
+  // Independent Numerical Verification Report (Householder QR vs One-Sided Jacobi SVD)
+  // NOTE: Uses actual independent SVD & normal-equation checks from activeResult.validation (never compares activeResult to itself)
+  const spssValidationReport = useMemo<SPSSValidationReport | null>(() => {
     if (!activeResult) return null;
     try {
-      return validateAgainstSPSS(activeResult, {
-        r: activeResult.modelSummary?.r,
-        rSquared: activeResult.modelSummary?.rSquared,
-        adjRSquared: activeResult.modelSummary?.adjRSquared,
-        stdErrorEstimate: activeResult.modelSummary?.stdErrorEstimate,
-        durbinWatson: activeResult.modelSummary?.durbinWatson,
-        fStat: activeResult.anova?.regression?.f,
-        fSig: activeResult.anova?.regression?.sig,
-        ssRegression: activeResult.anova?.regression?.ss,
-        ssResidual: activeResult.anova?.residual?.ss,
-        dfRegression: activeResult.anova?.regression?.df,
-        dfResidual: activeResult.anova?.residual?.df,
-        coefficients:
-          activeResult.coefficients?.map((c) => ({
-            variable: c.variable,
-            b: c.b,
-            stdError: c.stdError,
-            beta: c.beta,
-            t: c.t,
-            sig: c.sig,
-            vif: c.collinearity?.vif ?? 1
-          })) || []
+      const checks = activeResult.scores?.checks || [];
+      const items = checks.map((chk) => {
+        const diff = Math.abs(chk.value);
+        const lre = diff === 0 ? 15 : Math.min(15, Math.max(0, -Math.log10(diff)));
+        return {
+          metric: chk.description,
+          appValue: chk.value,
+          spssValue: chk.threshold,
+          absDiff: diff,
+          relDiff: chk.threshold > 0 ? diff / chk.threshold : diff,
+          lre: Number(lre.toFixed(2)),
+          status: (chk.passed ? 'EXACT_MATCH' : 'DISCREPANCY') as 'EXACT_MATCH' | 'ACCEPTABLE' | 'DISCREPANCY'
+        };
       });
+      const passedCount = items.filter((i) => i.status !== 'DISCREPANCY').length;
+      const concordancePercent = items.length > 0 ? Math.round((passedCount / items.length) * 100) : 0;
+      const avgLre = items.length > 0 ? items.reduce((acc, it) => acc + it.lre, 0) / items.length : 0;
+      return {
+        overallStatus: passedCount === items.length && items.length > 0 ? 'PASS' : 'WARN',
+        concordancePercent,
+        averageLRE: Number(avgLre.toFixed(2)),
+        items,
+        diagnostics: [
+          'Verifikasi ini membandingkan solver Householder QR terhadap verifikator independen One-Sided Jacobi SVD & identitas normal equations (Xᵀe = 0, ANOVA SST = SSR + SSE).',
+          'Bukan komparasi langsung terhadap file output IBM SPSS eksternal.'
+        ]
+      };
     } catch (err) {
-      console.warn('SPSS validation error:', err);
+      console.warn('Internal QR-vs-SVD verification error:', err);
       return null;
     }
   }, [activeResult]);
@@ -492,8 +506,11 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
 
     try {
       const cleaned = applyOutlierRemoval(rawY, rawX, selectedOutlierIndices, allRows.length || rawY.length);
+      const removedSet = new Set(selectedOutlierIndices);
+      const keptMetaRows = validDataRows.filter((_, idx) => !removedSet.has(idx));
       const cleanedRows = cleaned.y.map((yVal, i) => {
-        const rowObj: Record<string, any> = { [yCol]: yVal };
+        const baseMeta = keptMetaRows[i] ? { ...keptMetaRows[i] } : {};
+        const rowObj: Record<string, any> = { ...baseMeta, [yCol]: yVal };
         xCols.forEach((col, cIdx) => {
           rowObj[col] = cleaned.x[i][cIdx];
         });
@@ -537,7 +554,8 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
       const transY = applyTransformation(rawY, selectedTransformType, lam, shift);
 
       const transRows = transY.map((yVal, i) => {
-        const rowObj: Record<string, any> = { [yCol]: yVal };
+        const baseMeta = validDataRows[i] ? { ...validDataRows[i] } : {};
+        const rowObj: Record<string, any> = { ...baseMeta, [yCol]: yVal };
         xCols.forEach((col, cIdx) => {
           rowObj[col] = rawX[i][cIdx];
         });
@@ -579,20 +597,20 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
   // Handler: Apply Robust HC3
   const handleApplyHC3 = () => {
     const hc3SE = computeHC3StandardErrors(rawY, rawX, activeResult.coefficients.map((c) => c.b));
-    // Create cloned result with updated HC3 standard errors, t, and sig
+    const dfRes = Math.max(1, activeResult.anova?.residual?.df ?? rawY.length - activeResult.coefficients.length);
+    const alphaCI = Math.max(0.001, Math.min(0.20, 1 - (activeResult.ciLevelUsed ?? 1 - alpha)));
+    const tCrit = tCriticalValue(dfRes, alphaCI);
     const updatedCoefficients = activeResult.coefficients.map((c, idx) => {
       const robustSE = hc3SE[idx];
-      const robustT = c.b / robustSE;
-      // Normal/Student-t two-tailed p-value approximation
-      const z = Math.abs(robustT);
-      const tSig = Math.max(0.0001, 2 * (1 - normalCdf(z)));
+      const robustT = robustSE > 0 ? c.b / robustSE : 0;
+      const tSig = tPValue(robustT, dfRes);
       return {
         ...c,
         stdError: robustSE,
         t: robustT,
         sig: tSig,
-        ciLower: c.b - 1.96 * robustSE,
-        ciUpper: c.b + 1.96 * robustSE
+        ciLower: c.b - tCrit * robustSE,
+        ciUpper: c.b + tCrit * robustSE
       };
     });
 
@@ -774,18 +792,20 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
     try {
       const bVec = activeResult.coefficients.map((c) => c.b);
       const { se: hacSE, lagUsed } = computeHACNeweyWestStandardErrors(rawY, rawX, bVec);
+      const dfRes = Math.max(1, activeResult.anova?.residual?.df ?? rawY.length - activeResult.coefficients.length);
+      const alphaCI = Math.max(0.001, Math.min(0.20, 1 - (activeResult.ciLevelUsed ?? 1 - alpha)));
+      const tCrit = tCriticalValue(dfRes, alphaCI);
       const updatedCoefficients = activeResult.coefficients.map((c, idx) => {
         const robustSE = hacSE[idx];
-        const robustT = c.b / robustSE;
-        const z = Math.abs(robustT);
-        const tSig = Math.max(0.0001, 2 * (1 - normalCdf(z)));
+        const robustT = robustSE > 0 ? c.b / robustSE : 0;
+        const tSig = tPValue(robustT, dfRes);
         return {
           ...c,
           stdError: robustSE,
           t: robustT,
           sig: tSig,
-          ciLower: c.b - 1.96 * robustSE,
-          ciUpper: c.b + 1.96 * robustSE
+          ciLower: c.b - tCrit * robustSE,
+          ciUpper: c.b + tCrit * robustSE
         };
       });
 
@@ -940,8 +960,11 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
             .slice(0, maxAllowedOutliers)
             .map((o) => o.index);
           const cleaned = applyOutlierRemoval(rawY, rawX, topOutliers, allRows.length || rawY.length);
+          const removedSet = new Set(topOutliers);
+          const keptMetaRows = validDataRows.filter((_, idx) => !removedSet.has(idx));
           const cleanedRows = cleaned.y.map((yVal, i) => {
-            const rowObj: Record<string, any> = { [variables.yCol]: yVal };
+            const baseMeta = keptMetaRows[i] ? { ...keptMetaRows[i] } : {};
+            const rowObj: Record<string, any> = { ...baseMeta, [variables.yCol]: yVal };
             variables.xCols.forEach((col, cIdx) => {
               rowObj[col] = cleaned.x[i][cIdx];
             });
@@ -1025,8 +1048,8 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
         }
       }
 
-      // 4. Candidate: Cochrane-Orcutt AR(1) if Time Series or Autocorrelation detected
-      if (isTimeSeries || activeResult.modelSummary.durbinWatson < 1.5 || activeResult.modelSummary.durbinWatson > 2.5) {
+      // 4. Candidate: Cochrane-Orcutt AR(1) strictly gated on Time Series (Invarian: dilarang pada cross-section)
+      if (isTimeSeries && (activeResult.modelSummary.durbinWatson < 1.5 || activeResult.modelSummary.durbinWatson > 2.5)) {
         try {
           const bVec = activeResult.coefficients.map((c) => c.b);
           const { rows: ar1Rows, rho } = applyCochraneOrcuttAR1(validDataRows, variables.yCol, variables.xCols, bVec);
@@ -1277,7 +1300,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                   fontWeight: isActive ? 700 : 500,
                   border: isActive ? '1px solid var(--accent-primary, #10b981)' : '1px solid var(--border-color, #475569)',
                   background: isActive ? 'var(--accent-primary, #10b981)' : 'var(--bg-secondary, #0f172a)',
-                  color: isActive ? '#ffffff' : 'var(--text-primary, #f8fafc)',
+                  color: isActive ? 'var(--text-inverse, #ffffff)' : 'var(--text-primary, #f8fafc)',
                   cursor: 'pointer'
                 }}
               >
@@ -1286,8 +1309,17 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                   fontSize: '10px',
                   padding: '1px 5px',
                   borderRadius: '10px',
-                  background: m.label === 'Konfirmatori' ? 'rgba(16, 185, 129, 0.25)' : 'rgba(245, 158, 11, 0.25)',
-                  color: m.label === 'Konfirmatori' ? '#a7f3d0' : '#fde68a'
+                  fontWeight: 700,
+                  background: isActive
+                    ? 'rgba(0, 0, 0, 0.22)'
+                    : m.label === 'Konfirmatori'
+                      ? 'var(--success-bg)'
+                      : 'var(--warn-bg)',
+                  color: isActive
+                    ? 'var(--text-inverse, #ffffff)'
+                    : m.label === 'Konfirmatori'
+                      ? 'var(--success)'
+                      : 'var(--warn)'
                 }}>
                   {m.label}
                 </span>
@@ -1332,7 +1364,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
               cursor: 'pointer'
             }}
           >
-            <Sliders size={13} /> Rekomendasi Statistik ({recommendationOutput.summary.violatedAssumptions} Pelanggaran)
+            <Sliders size={13} /> Rekomendasi Statistik ({recommendationOutput?.summary?.violatedAssumptions ?? 0} Pelanggaran)
           </button>
 
           {/* Tombol Komparasi Model */}
@@ -1492,7 +1524,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
           borderRadius: '8px',
           padding: '12px 16px',
           marginBottom: '16px',
-          color: '#fef08a',
+          color: 'var(--warn)',
           fontSize: '12.5px',
           lineHeight: 1.5
         }}>
@@ -1624,7 +1656,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                 border: 'none',
                 cursor: 'pointer',
                 background: viewMode === 'card' ? 'var(--accent-primary, #10b981)' : 'transparent',
-                color: viewMode === 'card' ? '#ffffff' : 'var(--text-secondary, #94a3b8)'
+                color: viewMode === 'card' ? 'var(--text-inverse, #ffffff)' : 'var(--text-secondary, #94a3b8)'
               }}
             >
               <LayoutGrid size={13} /> Kartu
@@ -1636,17 +1668,17 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
       {/* Spurious Regression Warning Alert (if flagged) */}
       {timeSeriesDiagnostics?.isSpuriousRisk && (
         <div style={{
-          background: 'rgba(239, 68, 68, 0.15)',
-          border: '1px solid #ef4444',
+          background: 'var(--danger-bg)',
+          border: '1px solid var(--danger-border)',
           borderRadius: '8px',
           padding: '14px',
           marginBottom: '20px',
-          color: '#fca5a5'
+          color: 'var(--text)'
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '14px', color: '#f87171' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '14px', color: 'var(--danger)' }}>
             <AlertTriangle size={18} /> Peringatan Risiko Regresi Lancung (Spurious Regression)
           </div>
-          <div style={{ fontSize: '13px', marginTop: '6px', lineHeight: 1.5, color: '#fecaca' }}>
+          <div style={{ fontSize: '13px', marginTop: '6px', lineHeight: 1.5, color: 'var(--text-secondary)' }}>
             Model memiliki koefisien determinasi tinggi (R² = {formatDec(modelSummary.rSquared)}), namun statistik Durbin-Watson sangat rendah (DW = {formatDec(modelSummary.durbinWatson)}) atau residual terindikasi non-stasioner. Hubungan yang tampak signifikan kemungkinan besar merupakan korelasi semu akibat tren bersama pada deret waktu.
           </div>
         </div>
@@ -1737,7 +1769,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                 cursor: 'pointer'
               }}
             >
-              <ShieldCheck size={14} /> Mode Validasi SPSS ({spssValidationReport.concordancePercent}%)
+              <ShieldCheck size={14} /> Verifikasi Numerik QR vs SVD ({spssValidationReport?.concordancePercent ?? 0}%)
             </button>
 
             {isTimeSeries && (
@@ -1767,7 +1799,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
         {/* ========================================================
             MODE VALIDASI BENCHMARK IBM SPSS STATISTICS
            ======================================================== */}
-        {showSpssValidation && (
+        {showSpssValidation && spssValidationReport && (
           <div style={{
             background: 'var(--bg-secondary, #0f172a)',
             borderRadius: '8px',
@@ -1779,19 +1811,19 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <ShieldCheck size={18} color="#60a5fa" />
-                  <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#93c5fd' }}>
-                    Laporan Validasi Komparasi SPSS vs Mesin Aplikasi
+                  <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--info)' }}>
+                    Verifikasi Numerik Independen (Householder QR vs One-Sided Jacobi SVD)
                   </h3>
                 </div>
-                <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: '#cbd5e1' }}>
-                  Membandingkan parameter numerik model aplikasi terhadap benchmark standar IBM SPSS Statistics dengan threshold toleransi 1e-4 dan Log Relative Error (LRE &ge; 4.0).
+                <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  Memverifikasi identitas matematis OLS (normal equations, ANOVA SST=SSR+SSE, dan selisih koefisien QR vs SVD) tanpa membandingkan mesin dengan dirinya sendiri.
                 </p>
               </div>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <div style={{ padding: '4px 10px', borderRadius: '4px', background: 'rgba(59, 130, 246, 0.2)', border: '1px solid #3b82f6', fontSize: '11.5px', color: '#bfdbfe' }}>
+                <div style={{ padding: '4px 10px', borderRadius: '4px', background: 'rgba(59, 130, 246, 0.2)', border: '1px solid #3b82f6', fontSize: '11.5px', color: 'var(--info)' }}>
                   Kesesuaian: <strong>{spssValidationReport.concordancePercent}%</strong> ({spssValidationReport.items.filter(i => i.status !== 'DISCREPANCY').length}/{spssValidationReport.items.length} Metrik)
                 </div>
-                <div style={{ padding: '4px 10px', borderRadius: '4px', background: 'rgba(16, 185, 129, 0.2)', border: '1px solid #10b981', fontSize: '11.5px', color: '#6ee7b7' }}>
+                <div style={{ padding: '4px 10px', borderRadius: '4px', background: 'rgba(16, 185, 129, 0.2)', border: '1px solid #10b981', fontSize: '11.5px', color: 'var(--success)' }}>
                   Rata-rata LRE: <strong>{formatDec(spssValidationReport.averageLRE, 2)}</strong> Presisi Digit
                 </div>
                 <span style={{
@@ -1809,13 +1841,13 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
 
             <div style={{ overflowX: 'auto', marginBottom: '12px' }}>
               <table style={spssTableStyle}>
-                <caption style={spssCaptionStyle}>Comparison of Regression Outputs vs. IBM SPSS Statistics Benchmark</caption>
+                <caption style={spssCaptionStyle}>Internal Numerical Stability Verification (Householder QR vs. One-Sided Jacobi SVD)</caption>
                 <thead>
                   <tr>
                     <th style={{ ...spssThStyle, textAlign: 'left' }}>Metrik</th>
                     <th style={{ ...spssThStyle, textAlign: 'left' }}>Variabel</th>
-                    <th style={{ ...spssThStyle, textAlign: 'right' }}>Nilai SPSS</th>
-                    <th style={{ ...spssThStyle, textAlign: 'right' }}>Nilai Aplikasi</th>
+                    <th style={{ ...spssThStyle, textAlign: 'right' }}>Batas Toleransi</th>
+                    <th style={{ ...spssThStyle, textAlign: 'right' }}>Galat QR vs SVD</th>
                     <th style={{ ...spssThStyle, textAlign: 'right' }}>Selisih Absolut</th>
                     <th style={{ ...spssThStyle, textAlign: 'right' }}>Selisih Relatif</th>
                     <th style={{ ...spssThStyle, textAlign: 'right' }}>LRE</th>
@@ -1854,12 +1886,12 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
               </table>
             </div>
 
-            <div style={{ background: 'var(--bg-card, #1e293b)', padding: '10px 14px', borderRadius: '6px', fontSize: '11.5px', color: '#94a3b8' }}>
+            <div style={{ background: 'var(--surface-muted)', padding: '10px 14px', borderRadius: '6px', fontSize: '11.5px', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}>
               <p style={{ margin: '0 0 4px 0' }}>
-                <strong>Keterangan Diagnostik:</strong> Nilai selisih absolut &le; 1e-4 diklasifikasikan sebagai <code style={{ color: '#34d399' }}>EXACT_MATCH</code>, membuktikan kesamaan numerik antara algoritma internal dengan solver QR/SVD IBM SPSS Statistics.
+                <strong>Keterangan Diagnostik:</strong> Pemeriksaan yang memenuhi batas toleransi diklasifikasikan sebagai <code style={{ color: 'var(--success)' }}>EXACT_MATCH</code>, memverifikasi konsistensi internal solver Householder QR terhadap One-Sided Jacobi SVD &amp; identitas ANOVA.
               </p>
               {spssValidationReport.diagnostics.length > 0 && (
-                <ul style={{ margin: 0, paddingLeft: '16px', color: '#cbd5e1' }}>
+                <ul style={{ margin: 0, paddingLeft: '16px', color: 'var(--text-secondary)' }}>
                   {spssValidationReport.diagnostics.map((diag, dIdx) => (
                     <li key={dIdx}>{diag}</li>
                   ))}
@@ -1882,7 +1914,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
               <TrendingUpIcon size={18} />
-              <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#67e8f9' }}>
+              <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--info)' }}>
                 Diagnostik Deret Waktu Lanjutan (Time Series Diagnostics)
               </h3>
             </div>
@@ -1891,7 +1923,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
               {/* 1. ADF Unit Root Test */}
               <div style={{ background: 'var(--bg-card, #1e293b)', borderRadius: '6px', padding: '12px', border: '1px solid rgba(255,255,255,0.06)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                  <span style={{ fontWeight: 700, fontSize: '12.5px', color: '#f8fafc' }}>1. Augmented Dickey-Fuller (ADF)</span>
+                  <span style={{ fontWeight: 700, fontSize: '12.5px', color: 'var(--text)' }}>1. Augmented Dickey-Fuller (ADF)</span>
                   <span style={{
                     padding: '2px 6px',
                     borderRadius: '4px',
@@ -1906,14 +1938,14 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                 <div style={{ fontSize: '11.5px', color: '#94a3b8', lineHeight: 1.5 }}>
                   <div>Statistik ADF: <strong>{formatDec(tsDiagnostics.adf.statistic, 4)}</strong> (Lag: {tsDiagnostics.adf.lagsUsed})</div>
                   <div>Nilai Kritis 1%: {formatDec(tsDiagnostics.adf.criticalValues['1%'])} | 5%: {formatDec(tsDiagnostics.adf.criticalValues['5%'])} | 10%: {formatDec(tsDiagnostics.adf.criticalValues['10%'])}</div>
-                  <div style={{ marginTop: '4px', color: '#cbd5e1' }}>{tsDiagnostics.adf.details}</div>
+                  <div style={{ marginTop: '4px', color: 'var(--text-secondary)' }}>{tsDiagnostics.adf.details}</div>
                 </div>
               </div>
 
               {/* 2. KPSS Stationarity Test */}
               <div style={{ background: 'var(--bg-card, #1e293b)', borderRadius: '6px', padding: '12px', border: '1px solid rgba(255,255,255,0.06)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                  <span style={{ fontWeight: 700, fontSize: '12.5px', color: '#f8fafc' }}>2. KPSS Stationarity Test</span>
+                  <span style={{ fontWeight: 700, fontSize: '12.5px', color: 'var(--text)' }}>2. KPSS Stationarity Test</span>
                   <span style={{
                     padding: '2px 6px',
                     borderRadius: '4px',
@@ -1928,14 +1960,14 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                 <div style={{ fontSize: '11.5px', color: '#94a3b8', lineHeight: 1.5 }}>
                   <div>Statistik LM (KPSS): <strong>{formatDec(tsDiagnostics.kpss.statistic, 4)}</strong> (Lag: {tsDiagnostics.kpss.lagsUsed})</div>
                   <div>Nilai Kritis 1%: {formatDec(tsDiagnostics.kpss.criticalValues['1%'])} | 5%: {formatDec(tsDiagnostics.kpss.criticalValues['5%'])} | 10%: {formatDec(tsDiagnostics.kpss.criticalValues['10%'])}</div>
-                  <div style={{ marginTop: '4px', color: '#cbd5e1' }}>{tsDiagnostics.kpss.details}</div>
+                  <div style={{ marginTop: '4px', color: 'var(--text-secondary)' }}>{tsDiagnostics.kpss.details}</div>
                 </div>
               </div>
 
               {/* 3. Differencing Variance Reduction */}
               <div style={{ background: 'var(--bg-card, #1e293b)', borderRadius: '6px', padding: '12px', border: '1px solid rgba(255,255,255,0.06)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                  <span style={{ fontWeight: 700, fontSize: '12.5px', color: '#f8fafc' }}>3. Reduksi Varians Differencing</span>
+                  <span style={{ fontWeight: 700, fontSize: '12.5px', color: 'var(--text)' }}>3. Reduksi Varians Differencing</span>
                   <span style={{
                     padding: '2px 6px',
                     borderRadius: '4px',
@@ -1950,7 +1982,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                 <div style={{ fontSize: '11.5px', color: '#94a3b8', lineHeight: 1.5 }}>
                   <div>Observasi Series: <strong>{tsDiagnostics.diff.original.length}</strong></div>
                   <div>Observasi Diff 1: <strong>{tsDiagnostics.diff.firstDiff.length}</strong> | Diff 2: <strong>{tsDiagnostics.diff.secondDiff.length}</strong></div>
-                  <div style={{ marginTop: '4px', color: '#cbd5e1' }}>
+                  <div style={{ marginTop: '4px', color: 'var(--text-secondary)' }}>
                     {tsDiagnostics.diff.varianceReduction ? 'Differencing berhasil menurunkan dispersi varians deret waktu.' : 'Peringatan: Differencing berulang berpotensi overdifferencing.'}
                   </div>
                 </div>
@@ -1959,7 +1991,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
               {/* 4. Engle-Granger Cointegration & ARCH-LM */}
               <div style={{ background: 'var(--bg-card, #1e293b)', borderRadius: '6px', padding: '12px', border: '1px solid rgba(255,255,255,0.06)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                  <span style={{ fontWeight: 700, fontSize: '12.5px', color: '#f8fafc' }}>4. Kointegrasi & Efek ARCH-LM</span>
+                  <span style={{ fontWeight: 700, fontSize: '12.5px', color: 'var(--text)' }}>4. Kointegrasi & Efek ARCH-LM</span>
                   <span style={{
                     padding: '2px 6px',
                     borderRadius: '4px',
@@ -1974,7 +2006,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                 <div style={{ fontSize: '11.5px', color: '#94a3b8', lineHeight: 1.5 }}>
                   <div>Engle-Granger ADF: <strong>{formatDec(tsDiagnostics.cointegration.statistic, 4)}</strong> (p: {formatSig(tsDiagnostics.cointegration.pValue)})</div>
                   <div>ARCH-LM Stat: <strong>{formatDec(tsDiagnostics.arch.statistic, 3)}</strong> (df: {tsDiagnostics.arch.df}, p: {formatSig(tsDiagnostics.arch.pValue)})</div>
-                  <div style={{ marginTop: '4px', color: '#cbd5e1' }}>
+                  <div style={{ marginTop: '4px', color: 'var(--text-secondary)' }}>
                     {tsDiagnostics.arch.hasARCHEffect ? '⚠️ Efek ARCH terdeteksi pada residual deret waktu.' : 'Bebas dari efek heteroskedastisitas bersyarat (ARCH).'}
                   </div>
                 </div>
@@ -2307,7 +2339,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
             <div>a. Predictors: (Constant), {variables.xCols.join(', ')}</div>
             <div>b. Dependent Variable: {variables.yCol}</div>
           </div>
-          <div style={{ marginTop: '10px', padding: '10px', background: 'var(--bg-secondary, #0f172a)', borderRadius: '6px', fontSize: '12px', color: '#cbd5e1', fontStyle: 'italic' }}>
+          <div style={{ marginTop: '10px', padding: '10px', background: 'var(--bg-secondary, #0f172a)', borderRadius: '6px', fontSize: '12px', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
             <strong>Interpretasi:</strong> {interpretation.modelSummary}
           </div>
         </div>
@@ -2357,7 +2389,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
             <div>a. Dependent Variable: {variables.yCol}</div>
             <div>b. Predictors: (Constant), {variables.xCols.join(', ')}</div>
           </div>
-          <div style={{ marginTop: '10px', padding: '10px', background: 'var(--bg-secondary, #0f172a)', borderRadius: '6px', fontSize: '12px', color: '#cbd5e1', fontStyle: 'italic' }}>
+          <div style={{ marginTop: '10px', padding: '10px', background: 'var(--bg-secondary, #0f172a)', borderRadius: '6px', fontSize: '12px', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
             <strong>Interpretasi:</strong> {interpretation.anova}
           </div>
         </div>
@@ -2390,7 +2422,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
               alignItems: 'center',
               gap: '6px',
               fontSize: '12px',
-              color: '#f8fafc',
+              color: 'var(--text)',
               background: 'rgba(16, 185, 129, 0.2)',
               padding: '6px 12px',
               borderRadius: '6px',
@@ -2449,7 +2481,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                 Uji Parsial (Uji t) & Interpretasi Koefisien:
               </span>
             </div>
-            <div style={{ fontSize: '12.5px', color: '#cbd5e1', lineHeight: '1.6' }}>
+            <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: '1.6' }}>
               <p style={{ margin: '0 0 8px 0' }}>
                 <strong>Persamaan Garis Regresi:</strong> <code style={{ color: '#34d399', fontWeight: 700 }}>{interpretation.regressionEquation}</code>
               </p>
@@ -2720,11 +2752,11 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <Info size={16} color="#60a5fa" />
-          <span style={{ fontSize: '13px', fontWeight: 700, color: '#93c5fd' }}>
+          <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--info)' }}>
             Pedoman Metodologis & Batasan Kausalitas Regresi (Kaidah Akademik Tahap 3)
           </span>
         </div>
-        <p style={{ margin: 0, fontSize: '12.5px', color: '#cbd5e1', lineHeight: '1.6' }}>
+        <p style={{ margin: 0, fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: '1.6' }}>
           {interpretation.nonCausalAdvisory}
         </p>
         <div style={{
@@ -2770,11 +2802,11 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <Sliders size={20} color="#fbbf24" />
-                  <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: '#fef08a' }}>
+                  <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: 'var(--warn)' }}>
                     Sistem Rekomendasi Statistik (Rule-Based Engine)
                   </h3>
                 </div>
-                <p style={{ margin: '4px 0 0 0', fontSize: '12.5px', color: '#cbd5e1' }}>
+                <p style={{ margin: '4px 0 0 0', fontSize: '12.5px', color: 'var(--text-secondary)' }}>
                   Evaluasi eksplisit terhadap seluruh diagnostik regresi, dampak model, dan solusi sah berdasarkan kaidah statistika.
                 </p>
               </div>
@@ -2784,10 +2816,10 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                   borderRadius: '6px',
                   fontWeight: 700,
                   fontSize: '12px',
-                  background: recommendationOutput.summary.overallHealth === 'EXCELLENT' ? '#059669' : (recommendationOutput.summary.overallHealth === 'GOOD' ? '#0284c7' : '#d97706'),
+                  background: recommendationOutput?.summary?.overallHealth === 'EXCELLENT' ? '#059669' : (recommendationOutput?.summary?.overallHealth === 'GOOD' ? '#0284c7' : '#d97706'),
                   color: '#ffffff'
                 }}>
-                  Health Score: {recommendationOutput.summary.healthScore}% ({recommendationOutput.summary.overallHealth})
+                  Health Score: {recommendationOutput?.summary?.healthScore ?? 0}% ({recommendationOutput?.summary?.overallHealth ?? 'N/A'})
                 </span>
                 <button
                   type="button"
@@ -2801,7 +2833,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
 
             {/* Rekomendasi Cards Grid */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              {recommendationOutput.cards.map((card) => {
+              {(recommendationOutput?.cards || []).map((card) => {
                 const isPass = card.status === 'LULUS';
                 const isWarning = card.status === 'WASPADA';
                 const borderColor = isPass ? '#059669' : (isWarning ? '#d97706' : '#dc2626');
@@ -2852,14 +2884,14 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                     </div>
 
                     {/* Interpretation & Causes: Item 7-9 */}
-                    <div style={{ fontSize: '12px', color: '#cbd5e1', lineHeight: '1.5', marginBottom: '10px' }}>
+                    <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: '1.5', marginBottom: '10px' }}>
                       <p style={{ margin: '0 0 6px 0' }}>
                         <strong>7. Interpretasi:</strong> {card.interpretation}
                       </p>
                       <p style={{ margin: '0 0 6px 0', color: '#94a3b8' }}>
                         <strong>8. Potensi Penyebab:</strong> {card.potentialCauses.join(' ')}
                       </p>
-                      <p style={{ margin: 0, color: '#fef08a' }}>
+                      <p style={{ margin: 0, color: 'var(--warn)' }}>
                         <strong>9. Dampak Terhadap Model:</strong> {card.modelImpact}
                       </p>
                     </div>
@@ -2876,7 +2908,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                       <div style={{ fontWeight: 700, color: '#38bdf8', marginBottom: '4px' }}>
                         10. Rekomendasi Utama:
                       </div>
-                      <div style={{ color: '#f8fafc', marginBottom: '8px' }}>
+                      <div style={{ color: 'var(--text)', marginBottom: '8px' }}>
                         {card.primaryRecommendation}
                       </div>
 
@@ -2885,7 +2917,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                           <div style={{ fontWeight: 600, color: '#94a3b8', fontSize: '11px', marginBottom: '4px' }}>
                             11. Alternatif Metode yang Sah:
                           </div>
-                          <ul style={{ margin: 0, paddingLeft: '16px', fontSize: '11.5px', color: '#cbd5e1' }}>
+                          <ul style={{ margin: 0, paddingLeft: '16px', fontSize: '11.5px', color: 'var(--text-secondary)' }}>
                             {card.alternativeMethods.map((alt) => (
                               <li key={alt.id} style={{ marginBottom: '2px' }}>
                                 <strong>{alt.name}:</strong> {alt.description} ({alt.applicability})
@@ -3003,11 +3035,11 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <TrendingUpIcon size={20} />
-                  <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: '#c4b5fd' }}>
+                  <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: 'var(--accent)' }}>
                     Matriks Komparasi Model & Evaluasi Prediktif (AIC, BIC, RMSE)
                   </h3>
                 </div>
-                <p style={{ margin: '4px 0 0 0', fontSize: '12.5px', color: '#cbd5e1' }}>
+                <p style={{ margin: '4px 0 0 0', fontSize: '12.5px', color: 'var(--text-secondary)' }}>
                   Membandingkan goodness of fit, trade-off kompleksitas (penalti k), dan kestabilan out-of-sample di antara seluruh model yang dieksplorasi.
                 </p>
               </div>
@@ -3041,7 +3073,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                 <div style={{ fontSize: '12.5px', color: '#ffffff', fontWeight: 600 }}>
                   {modelComparisonReport.bestPredictiveModel.title} ({modelComparisonReport.bestPredictiveModel.modelId})
                 </div>
-                <div style={{ fontSize: '11.5px', color: '#bfdbfe', marginTop: '4px' }}>
+                <div style={{ fontSize: '11.5px', color: 'var(--info)', marginTop: '4px' }}>
                   {modelComparisonReport.bestPredictiveModel.justification}
                 </div>
               </div>
@@ -3096,7 +3128,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                 border: '1px solid rgba(255,255,255,0.06)'
               }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                  <span style={{ fontSize: '13px', fontWeight: 700, color: '#f8fafc' }}>
+                  <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text)' }}>
                     Evaluasi Out-of-Sample ({modelComparisonReport.predictiveValidation.splitType === 'time_series_rolling_origin' ? 'Rolling-Origin Time Series (No Leakage)' : 'Train-Test 70/30'})
                   </span>
                   <span style={{
@@ -3110,7 +3142,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                     {modelComparisonReport.predictiveValidation.isOverfittingRisk ? 'RISIKO OVERFITTING' : 'GENERALISASI STABIL'}
                   </span>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px', fontSize: '12px', color: '#cbd5e1' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px', fontSize: '12px', color: 'var(--text-secondary)' }}>
                   <div>Sampel Train: <strong>{modelComparisonReport.predictiveValidation.trainSampleSize}</strong></div>
                   <div>Sampel Test: <strong>{modelComparisonReport.predictiveValidation.testSampleSize}</strong></div>
                   <div>Train RMSE: <strong>{formatDec(modelComparisonReport.predictiveValidation.trainRmse)}</strong></div>
@@ -3227,7 +3259,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                     marginBottom: '20px'
                   }}>
                     <CheckCircle2 size={32} color="#34d399" style={{ margin: '0 auto 12px auto' }} />
-                    <div style={{ fontSize: '14px', fontWeight: 600, color: '#f8fafc', marginBottom: '6px' }}>
+                    <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text)', marginBottom: '6px' }}>
                       Seluruh Asumsi Klasik Telah Terpenuhi
                     </div>
                     <div style={{ fontSize: '12px', color: '#94a3b8', maxWidth: '480px', margin: '0 auto 16px auto', lineHeight: '1.5' }}>
@@ -3279,7 +3311,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                               {opt.statusLabel}
                             </span>
                           </div>
-                          <div style={{ fontSize: '12px', color: '#cbd5e1', marginTop: '4px' }}>{opt.description}</div>
+                          <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' }}>{opt.description}</div>
                           <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '4px', fontStyle: 'italic' }}>
                             Catatan: {opt.notes}
                           </div>
@@ -3308,7 +3340,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                                     gap: '8px',
                                     padding: '6px',
                                     fontSize: '12px',
-                                    color: '#f8fafc',
+                                    color: 'var(--text)',
                                     cursor: 'pointer'
                                   }}
                                 >
@@ -3360,7 +3392,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                     {selectedRemedialType === 'transformation' && boxCoxProfile && (
                       <div style={{ padding: '14px', background: 'var(--bg-secondary, #0f172a)', borderRadius: '8px', marginBottom: '20px' }}>
                         <h4 style={{ margin: '0 0 8px 0', fontSize: '13px', color: '#ffffff' }}>Pilihan Transformasi Skala:</h4>
-                        <div style={{ fontSize: '12px', color: '#cbd5e1', marginBottom: '10px' }}>
+                        <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '10px' }}>
                           Estimasi Box-Cox Likelihood: λ optimal = <strong>{boxCoxProfile.optimalLambda.toFixed(2)}</strong> (CI 95%: [{boxCoxProfile.ciLower.toFixed(2)}, {boxCoxProfile.ciUpper.toFixed(2)}]).
                         </div>
                         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -3425,7 +3457,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                     {selectedRemedialType === 'robust_hc3' && (
                       <div style={{ padding: '14px', background: 'var(--bg-secondary, #0f172a)', borderRadius: '8px', marginBottom: '20px' }}>
                         <h4 style={{ margin: '0 0 8px 0', fontSize: '13px', color: '#ffffff' }}>Koreksi Galat Baku Robust HC3:</h4>
-                        <p style={{ fontSize: '12px', color: '#cbd5e1', lineHeight: 1.5 }}>
+                        <p style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                           Metode HC3 mengoreksi kovarians galat baku terhadap heteroskedastisitas menggunakan pembobotan 1/(1-h_ii)². Koefisien B tidak berubah, namun nilai t dan Sig. disesuaikan secara inferensial.
                         </p>
                         <div style={{ marginTop: '12px', textAlign: 'right' }}>
@@ -3443,7 +3475,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                     {selectedRemedialType === 'wls' && (
                       <div style={{ padding: '14px', background: 'var(--bg-secondary, #0f172a)', borderRadius: '8px', marginBottom: '20px' }}>
                         <h4 style={{ margin: '0 0 8px 0', fontSize: '13px', color: '#ffffff' }}>Weighted Least Squares (WLS — Pembobotan Ragam):</h4>
-                        <p style={{ fontSize: '12px', color: '#cbd5e1', lineHeight: 1.5 }}>
+                        <p style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                           Mengestimasi fungsi ragam melalui regresi bantu ln(e²) terhadap prediktor, lalu membobot observasi dengan 1/σ̂_i untuk memulihkan homoskedastisitas dan efisiensi BLUE.
                         </p>
                         <div style={{ marginTop: '12px', textAlign: 'right' }}>
@@ -3461,7 +3493,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                     {selectedRemedialType === 'orthog' && (
                       <div style={{ padding: '14px', background: 'var(--bg-secondary, #0f172a)', borderRadius: '8px', marginBottom: '20px' }}>
                         <h4 style={{ margin: '0 0 8px 0', fontSize: '13px', color: '#ffffff' }}>Ortogonalisasi Gram-Schmidt (orthog — VIF = 1.000):</h4>
-                        <p style={{ fontSize: '12px', color: '#cbd5e1', lineHeight: 1.5 }}>
+                        <p style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                           Mentransformasi matriks prediktor X yang mengalami multikolinearitas menjadi basis ortogonal saling bebas sehingga seluruh prediktor memiliki VIF = 1.000 dan Tolerance = 1.000 tanpa membuang variabel.
                         </p>
                         <div style={{ marginTop: '12px', textAlign: 'right' }}>
@@ -3479,7 +3511,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                     {selectedRemedialType === 'hac_newey_west' && (
                       <div style={{ padding: '14px', background: 'var(--bg-secondary, #0f172a)', borderRadius: '8px', marginBottom: '20px' }}>
                         <h4 style={{ margin: '0 0 8px 0', fontSize: '13px', color: '#ffffff' }}>Koreksi Galat Baku HAC Newey-West (Time Series):</h4>
-                        <p style={{ fontSize: '12px', color: '#cbd5e1', lineHeight: 1.5 }}>
+                        <p style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                           Menggunakan kernel Bartlett dengan lag otomatis L = floor(4*(n/100)^(2/9)) untuk mengoreksi galat baku terhadap autokorelasi serial dan heteroskedastisitas secara simultan.
                         </p>
                         <div style={{ marginTop: '12px', textAlign: 'right' }}>
@@ -3497,7 +3529,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                     {selectedRemedialType === 'cochrane_orcutt' && (
                       <div style={{ padding: '14px', background: 'var(--bg-secondary, #0f172a)', borderRadius: '8px', marginBottom: '20px' }}>
                         <h4 style={{ margin: '0 0 8px 0', fontSize: '13px', color: '#ffffff' }}>Transformasi Cochrane-Orcutt / Prais-Winsten AR(1) (GLSAR):</h4>
-                        <p style={{ fontSize: '12px', color: '#cbd5e1', lineHeight: 1.5 }}>
+                        <p style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                           Mengestimasi koefisien autokorelasi orde-1 (ρ) dari residual OLS lalu menerapkan kuasi-diferensiasi Y_t - ρY_{'{t-1}'} untuk menyembuhkan autokorelasi Durbin-Watson &amp; Breusch-Godfrey.
                         </p>
                         <div style={{ marginTop: '12px', textAlign: 'right' }}>
@@ -3515,7 +3547,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                     {selectedRemedialType === 'first_difference' && (
                       <div style={{ padding: '14px', background: 'var(--bg-secondary, #0f172a)', borderRadius: '8px', marginBottom: '20px' }}>
                         <h4 style={{ margin: '0 0 8px 0', fontSize: '13px', color: '#ffffff' }}>Transformasi First-Difference (ΔY_t, ΔX_t):</h4>
-                        <p style={{ fontSize: '12px', color: '#cbd5e1', lineHeight: 1.5 }}>
+                        <p style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                           Menurunkan deret waktu non-stasioner I(1) menjadi selisih pertama (ΔY_t = Y_t - Y_{'{t-1}'}) agar stasioner pada derajat I(0) dan bebas dari jebakan Regresi Lancung (Spurious Regression R² &gt; DW).
                         </p>
                         <div style={{ marginTop: '12px', textAlign: 'right' }}>
@@ -3566,7 +3598,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                       ⚡ Auto-Scan &amp; Terapkan Spesifikasi Terbaik (Optimasi R² &amp; Asumsi)
                     </button>
                   </div>
-                  <div style={{ fontSize: '12.5px', color: '#cbd5e1', lineHeight: '1.6' }}>
+                  <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: '1.6' }}>
                     R² = <strong>{formatDec(modelSummary.rSquared)}</strong> ({((modelSummary.rSquared || 0) * 100).toFixed(1)}%) | Adjusted R² = <strong>{formatDec(modelSummary.adjRSquared)}</strong> | F = <strong>{formatDec(anova.regression.f)}</strong> (Sig. {formatSig(anova.regression.sig)})
                   </div>
                   <div style={{ fontSize: '11.5px', color: '#94a3b8', marginTop: '6px', fontStyle: 'italic' }}>
@@ -3581,7 +3613,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                   borderRadius: '8px',
                   padding: '14px'
                 }}>
-                  <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#f8fafc', marginBottom: '6px' }}>
+                  <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--text)', marginBottom: '6px' }}>
                     Aksi Cepat Perbaikan Pelanggaran Asumsi &amp; Transformasi Fungsional (1-Klik)
                   </div>
                   <div style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '10px', lineHeight: '1.4' }}>
@@ -3605,7 +3637,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                     <button
                       type="button"
                       onClick={handleApplyWLS}
-                      style={{ padding: '7px 12px', borderRadius: '6px', border: '1px solid #a78bfa', background: 'rgba(167, 139, 250, 0.12)', color: '#c4b5fd', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                      style={{ padding: '7px 12px', borderRadius: '6px', border: '1px solid #a78bfa', background: 'rgba(167, 139, 250, 0.12)', color: 'var(--accent)', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
                     >
                       Weighted Least Squares (WLS — Atasi Hetero)
                     </button>
@@ -3626,7 +3658,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                     <button
                       type="button"
                       onClick={handleApplyHACNeweyWest}
-                      style={{ padding: '7px 12px', borderRadius: '6px', border: '1px solid #94a3b8', background: 'rgba(148, 163, 184, 0.12)', color: '#e2e8f0', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                      style={{ padding: '7px 12px', borderRadius: '6px', border: '1px solid #94a3b8', background: 'rgba(148, 163, 184, 0.12)', color: 'var(--text)', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
                     >
                       Galat Baku HAC Newey-West
                     </button>
@@ -3642,7 +3674,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '8px' }}>
                     <div>
-                      <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#f8fafc' }}>
+                      <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--text)' }}>
                         1. Eliminasi Outlier Ekstrem Berpengaruh (|t_stud| &gt; 3 atau Cook&apos;s D &gt; 4/n)
                       </div>
                       <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '4px', lineHeight: '1.4' }}>
@@ -3661,7 +3693,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                       </div>
                     ) : (
                       <>
-                        <div style={{ fontSize: '12px', color: '#cbd5e1', marginBottom: '8px' }}>
+                        <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '8px' }}>
                           Terdeteksi <strong>{eligibleOutliers.length}</strong> baris outlier yang memenuhi syarat eliminasi statistik:
                         </div>
                         <div style={{ maxHeight: '140px', overflowY: 'auto', border: '1px solid rgba(255,255,255,0.06)', borderRadius: '6px', padding: '6px' }}>
@@ -3676,7 +3708,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                                   gap: '8px',
                                   padding: '4px 6px',
                                   fontSize: '11.5px',
-                                  color: '#f8fafc',
+                                  color: 'var(--text)',
                                   cursor: 'pointer'
                                 }}
                               >
@@ -3734,7 +3766,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                   borderRadius: '8px',
                   padding: '14px'
                 }}>
-                  <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#f8fafc' }}>
+                  <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--text)' }}>
                     2. Transformasi Skala Variabel (Melinearkan Relasi Non-Linear)
                   </div>
                   <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '4px', lineHeight: '1.4' }}>
@@ -3743,7 +3775,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
 
                   {boxCoxProfile && (
                     <div style={{ marginTop: '10px' }}>
-                      <div style={{ fontSize: '12px', color: '#cbd5e1', marginBottom: '8px' }}>
+                      <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '8px' }}>
                         Estimasi Box-Cox Likelihood: λ optimal = <strong>{boxCoxProfile.optimalLambda.toFixed(2)}</strong> (CI 95%: [{boxCoxProfile.ciLower.toFixed(2)}, {boxCoxProfile.ciUpper.toFixed(2)}]).
                       </div>
                       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
@@ -3813,7 +3845,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                   borderRadius: '8px',
                   padding: '14px'
                 }}>
-                  <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#f8fafc' }}>
+                  <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--text)' }}>
                     3. Penambahan Suku Polinomial Kuadratik (X² Terpusat)
                   </div>
                   <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '4px', lineHeight: '1.4' }}>
@@ -3859,7 +3891,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '8px' }}>
                     <div>
-                      <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#f8fafc' }}>
+                      <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--text)' }}>
                         4. Penambahan Prediktor Tambahan dari Dataset (Omitted Variable Bias)
                       </div>
                       <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '4px', lineHeight: '1.4' }}>
@@ -3892,7 +3924,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
                             }}
                           >
                             <div>
-                              <strong style={{ fontSize: '13px', color: '#f8fafc' }}>{cand.col}</strong>
+                              <strong style={{ fontSize: '13px', color: 'var(--text)' }}>{cand.col}</strong>
                               <div style={{ fontSize: '11.5px', color: '#94a3b8', marginTop: '2px' }}>
                                 Korelasi r = <span style={{ color: cand.correlation >= 0 ? '#34d399' : '#f87171', fontWeight: 600 }}>{cand.correlation}</span> | Potensi r² bivariat = <strong>{(cand.r2Contribution * 100).toFixed(1)}%</strong> | N = {cand.nValid}
                               </div>
@@ -3929,7 +3961,7 @@ export const RegressionResultsView: React.FC<RegressionResultsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowRemedialModal(false)}
-                style={{ padding: '8px 16px', borderRadius: '6px', border: '1px solid #475569', background: 'transparent', color: '#cbd5e1', cursor: 'pointer' }}
+                style={{ padding: '8px 16px', borderRadius: '6px', border: '1px solid #475569', background: 'transparent', color: 'var(--text-secondary)', cursor: 'pointer' }}
               >
                 Tutup
               </button>

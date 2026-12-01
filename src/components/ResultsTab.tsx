@@ -17,6 +17,7 @@ import {
   CEDResultRecord,
   INDICATOR_KEYS,
   IndicatorPreset,
+  getPresetMaxScore,
   getPresetRubricType,
   isDisclosedQuantitativeValue,
   formatCleanDisclosureLevel,
@@ -242,23 +243,23 @@ export const ResultsTab: React.FC<ResultsTabProps> = ({ refreshTrigger }) => {
       const rPresetId = resolveRecordPresetId(r, presets);
       return !(r.company_code === record.company_code && r.fiscal_year === record.fiscal_year && rPresetId === targetPresetId);
     });
+    try {
+      const activeOwner = getCurrentAccountOwner();
+      const ownerParam = activeOwner ? `&owner=${encodeURIComponent(activeOwner)}` : '';
+      const url = record.id
+        ? `/api/results?id=${encodeURIComponent(record.id)}${ownerParam}`
+        : `/api/results?code=${encodeURIComponent(record.company_code)}&year=${encodeURIComponent(record.fiscal_year)}${ownerParam}`;
+
+      await fetch(url, { method: 'DELETE', headers: getAuthHeaders() });
+    } catch (err) {
+      console.warn('Backend delete sync:', err);
+    }
+
     setResults(updatedLocal);
     if (typeof window !== 'undefined') {
       localStorage.setItem('analyzer_records', JSON.stringify(updatedLocal));
       window.dispatchEvent(new Event('analyzer_records_changed'));
       syncCurrentSnapshotToCloud();
-    }
-
-    try {
-      const activeOwner = getCurrentAccountOwner();
-      const ownerParam = activeOwner ? `&owner=${encodeURIComponent(activeOwner)}` : '';
-      const url = record.id
-        ? `/api/results?id=${record.id}${ownerParam}`
-        : `/api/results?code=${record.company_code}&year=${record.fiscal_year}${ownerParam}`;
-
-      await fetch(url, { method: 'DELETE', headers: getAuthHeaders() });
-    } catch (err) {
-      console.warn('Backend delete sync:', err);
     }
 
     setMessage({
@@ -281,7 +282,7 @@ export const ResultsTab: React.FC<ResultsTabProps> = ({ refreshTrigger }) => {
     getPresetRubricType(currentPresetForColumns) === 'quantitative_count' ||
     getPresetRubricType(currentPresetForColumns) === 'binary_count';
 
-  const maxPossibleScore = isQuantitativeMode ? displayIndicatorItems.length : displayIndicatorItems.length * 5;
+  const maxPossibleScore = getPresetMaxScore(currentPresetForColumns);
 
   const getScoreForIndicator = (row: CEDResultRecord, code: string): string | number => {
     return getRecordScoreForPresetIndicator(row, code, currentPresetForColumns, presets);

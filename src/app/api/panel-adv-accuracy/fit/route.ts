@@ -37,7 +37,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const highPrecision = body?.highPrecisionMode !== undefined ? Boolean(body.highPrecisionMode) : true;
+    const highPrecision =
+      body?.highPrecisionMode !== undefined
+        ? Boolean(body.highPrecisionMode)
+        : body?.highPrecision !== undefined
+          ? Boolean(body.highPrecision)
+          : true;
     const mcRepsRaw = Number(body?.monteCarloReplications);
     const monteCarloReplications = Number.isFinite(mcRepsRaw)
       ? Math.max(15, Math.min(120, Math.round(mcRepsRaw)))

@@ -7,7 +7,7 @@
  * Box-Cox regression likelihood profiling, HC3 covariance, and Wilson score intervals.
  */
 
-import { OLSFitResult, runRegressionEngine } from "./regression-engine";
+import { OLSFitResult, normalInv, runRegressionEngine } from "./regression-engine";
 
 export interface OutlierCase {
   index: number;
@@ -199,8 +199,8 @@ export function getPermittedRemedials(
     });
   }
 
-  // 5. Time Series Autokorelasi & Non-Stasioneritas
-  if (isTimeSeries || hasAutocorr || hasNonStationary) {
+  // 5. Time Series Autokorelasi & Non-Stasioneritas (hanya diizinkan jika data benar-benar Time Series)
+  if (isTimeSeries && (hasAutocorr || hasNonStationary)) {
     options.push({
       type: "hac_newey_west",
       title: "Galat Baku HAC Newey-West (Bartlett Kernel)",
@@ -464,7 +464,7 @@ export function applyTransformation(
 ): number[] {
   return y.map((val) => {
     const shifted = val + shiftConstant;
-    if (shifted <= 0 && (type === "ln" || type === "log10" || type === "sqrt")) {
+    if (shifted <= 0 && (type === "ln" || type === "log10" || type === "sqrt" || type === "box_cox")) {
       throw new Error(`Nilai Y non-positif (${shifted}) tidak dapat ditransformasi ${type}.`);
     }
     switch (type) {
@@ -561,8 +561,9 @@ export function calculateWilsonScoreInterval(passes: number, total: number, alph
   if (total <= 0) {
     return { center: 0, lower: 0, upper: 0, passes: 0, total: 0 };
   }
+  const safeAlpha = Number.isFinite(alpha) && alpha > 0 && alpha < 1 ? alpha : 0.05;
   const p = passes / total;
-  const z = 1.95996398454; // 95% two-tailed normal
+  const z = normalInv(1 - safeAlpha / 2);
   const z2 = z * z;
   const denom = 1 + z2 / total;
   const center = (p + z2 / (2 * total)) / denom;
@@ -580,15 +581,15 @@ export function calculateWilsonScoreInterval(passes: number, total: number, alph
 /**
  * Minimum Detectable Effect Size (MDES) f^2
  * Cohen's f^2 = R^2 / (1 - R^2)
- * Based on non-central F approximation at alpha, power = 0.8
+ * Based on non-central F approximation at alpha and power
  */
 export function computeMDES(n: number, k: number, alpha = 0.05, power = 0.8): number {
   const df1 = k;
   const df2 = Math.max(1, n - k - 1);
-  // Approximation for non-centrality lambda required for power = 0.80 at alpha = 0.05
-  // lambda ~ (z_{1-alpha/2} + z_{power})^2 * (df1 + df2)/df2
-  const zAlpha = 1.95996;
-  const zBeta = 0.84162;
+  const safeAlpha = Number.isFinite(alpha) && alpha > 0 && alpha < 1 ? alpha : 0.05;
+  const safePower = Number.isFinite(power) && power > 0.5 && power < 1 ? power : 0.8;
+  const zAlpha = normalInv(1 - safeAlpha / 2);
+  const zBeta = normalInv(safePower);
   const lambda = Math.pow(zAlpha + zBeta, 2) * ((df1 + df2) / df2);
   const f2 = lambda / n;
   return Math.max(0.01, f2);
@@ -626,9 +627,7 @@ function invertMatrix(M: number[][]): number[][] {
       }
     }
     if (Math.abs(pivot) < 1e-12) {
-      // Small regularization
-      pivot = 1e-12;
-      A[i][i] += 1e-12;
+      throw new Error('Matriks XᵀX singular atau mendekati singular (kolinearitas sempurna terdeteksi).');
     }
     if (pivotRow !== i) {
       [A[i], A[pivotRow]] = [A[pivotRow], A[i]];
@@ -926,16 +925,18 @@ export function applyCochraneOrcuttAR1(
   for (let t = 0; t < n; t++) {
     const newRow: Record<string, any> = { ...validRows[t] };
     if (t === 0) {
-      // Prais-Winsten first observation retention
+      // Prais-Winsten first observation retention (termasuk skala intersep sqrt(1 - rho^2))
       newRow[yCol] = Number(validRows[0][yCol]) * pwFactor;
       for (const c of xCols) {
         newRow[c] = Number(validRows[0][c]) * pwFactor;
       }
+      newRow.__glsInterceptScale = pwFactor;
     } else {
       newRow[yCol] = Number(validRows[t][yCol]) - rho * Number(validRows[t - 1][yCol]);
       for (const c of xCols) {
         newRow[c] = Number(validRows[t][c]) - rho * Number(validRows[t - 1][c]);
       }
+      newRow.__glsInterceptScale = 1 - rho;
     }
     transformedRows.push(newRow);
   }
@@ -998,6 +999,9 @@ export function applyWLSRegression(
       xCols.every((c) => r[c] !== undefined && r[c] !== null && !isNaN(Number(r[c])))
   );
   const n = validRows.length;
+  if (n <= xCols.length + 1) {
+    throw new Error(`Jumlah observasi valid (${n}) tidak mencukupi untuk estimasi WLS (butuh > ${xCols.length + 1}).`);
+  }
   const X = validRows.map((r) => [1, ...xCols.map((c) => Number(r[c]))]);
   const p = X[0].length;
 
@@ -1034,12 +1038,11 @@ export function applyWLSRegression(
       logVarHat += gamma[j] * X[i][j];
     }
     const sigmaHat = Math.exp(0.5 * Math.max(-10, Math.min(10, logVarHat)));
-    const weightSqrt = 1 / Math.max(1e-4, sigmaHat);
-    const newRow: Record<string, any> = { ...validRows[i] };
-    newRow[yCol] = Number(validRows[i][yCol]) * weightSqrt;
-    for (const c of xCols) {
-      newRow[c] = Number(validRows[i][c]) * weightSqrt;
-    }
+    const varianceWeight = 1 / Math.max(1e-8, sigmaHat * sigmaHat);
+    const newRow: Record<string, any> = {
+      ...validRows[i],
+      __wlsWeight: varianceWeight
+    };
     wlsRows.push(newRow);
   }
 

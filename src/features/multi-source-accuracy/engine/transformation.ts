@@ -553,6 +553,7 @@ export function evaluateTransformationRecommendations(params: {
   );
 
   const stataVars = sources.map((s, idx) => toStataVarName(s.columnKey, idx + 1));
+  const timeVar = toStataVarName(panel.timeColumn, 0);
 
   const interpretabilityBonus = (id: MsmaTransformationId): number => {
     switch (id) {
@@ -672,7 +673,7 @@ export function evaluateTransformationRecommendations(params: {
       hasZeroOrNegative
         ? 'Log transform TIDAK boleh diterapkan langsung karena ditemukan nilai nol atau negatif pada data.'
         : null,
-      stataVars.map(v => `gen double ln_${v} = ln(${v})`).join('\n')
+      stataVars.map(v => `gen double ln_${v} = ln(harm_${v})`).join('\n')
     ),
     mkCandidate(
       'SQRT',
@@ -682,7 +683,7 @@ export function evaluateTransformationRecommendations(params: {
       'Satuan varians galat berpindah ke akar satuan asli (√satuan).',
       !hasNegative,
       hasNegative ? 'Akar kuadrat tidak terdefinisi pada bilangan riil negatif.' : null,
-      stataVars.map(v => `gen double sqrt_${v} = sqrt(${v})`).join('\n')
+      stataVars.map(v => `gen double sqrt_${v} = sqrt(harm_${v})`).join('\n')
     ),
     mkCandidate(
       'BOX_COX',
@@ -692,7 +693,7 @@ export function evaluateTransformationRecommendations(params: {
       'Parameter varians galat berada pada skala Box-Cox; peringkat relatif tetap valid namun besaran absolut perlu kehati-hatian.',
       !hasZeroOrNegative,
       hasZeroOrNegative ? 'Box-Cox klasik mensyaratkan seluruh observasi bernilai positif murni (x > 0).' : null,
-      stataVars.map(v => `gen double bc_${v} = (${v}^0.25 - 1) / 0.25`).join('\n')
+      stataVars.map(v => `gen double bc_${v} = (harm_${v}^0.25 - 1) / 0.25`).join('\n')
     ),
     mkCandidate(
       'YEO_JOHNSON',
@@ -705,7 +706,7 @@ export function evaluateTransformationRecommendations(params: {
       stataVars
         .map(
           v =>
-            `gen double yj_${v} = cond(${v} >= 0, ((${v} + 1)^0.5 - 1)/0.5, -((-${v} + 1)^1.5 - 1)/1.5)`
+            `gen double yj_${v} = cond(harm_${v} >= 0, ((harm_${v} + 1)^0.5 - 1)/0.5, -((-harm_${v} + 1)^1.5 - 1)/1.5)`
         )
         .join('\n')
     ),
@@ -719,7 +720,7 @@ export function evaluateTransformationRecommendations(params: {
       !classification.allowsJointCollocationRanking
         ? 'Diblokir pada Contoh B: Z-score tidak menyamakan besaran fisik berbeda.'
         : null,
-      stataVars.map(v => `egen double z_${v} = std(${v})`).join('\n')
+      stataVars.map(v => `egen double z_${v} = std(harm_${v})`).join('\n')
     ),
     mkCandidate(
       'DEMEANING_WITHIN',
@@ -729,7 +730,7 @@ export function evaluateTransformationRecommendations(params: {
       'KONSEKUENSI PENTING: Menghapus seluruh variasi sinyal antarkota; jika emisi kota lambat berubah antar-tahun, rasio sinyal-terhadap-derau (SNR) dapat turun tajam.',
       panel.nPeriods >= 3,
       panel.nPeriods < 3 ? 'Membutuhkan minimal 3 periode waktu per kota.' : null,
-      stataVars.map(v => `bysort city_id: egen double mean_${v} = mean(${v})\ngen double dm_${v} = ${v} - mean_${v}`).join('\n')
+      stataVars.map(v => `bysort panel_entity_id: egen double mean_${v} = mean(harm_${v})\ngen double dm_${v} = harm_${v} - mean_${v}`).join('\n')
     ),
     mkCandidate(
       'FIRST_DIFFERENCE',
@@ -739,7 +740,7 @@ export function evaluateTransformationRecommendations(params: {
       'KONSEKUENSI PENTING: Mengubah target estimasi dari level emisi menjadi perubahan emisi tahunan, menghilangkan tahun pertama tiap kota, dan melipatgandakan varians white-noise sebesar 2×.',
       panel.nPeriods >= 3,
       panel.nPeriods < 3 ? 'Membutuhkan minimal 3 periode berurutan.' : null,
-      `xtset city_id tahun\n` + stataVars.map(v => `gen double fd_${v} = D.${v}`).join('\n')
+      `xtset panel_entity_id ${timeVar}\n` + stataVars.map(v => `gen double fd_${v} = D.harm_${v}`).join('\n')
     ),
     mkCandidate(
       'TEMPORAL_DETRENDING',
@@ -749,7 +750,7 @@ export function evaluateTransformationRecommendations(params: {
       'Mengevaluasi akurasi pada deviasi di sekitar garis tren temporal.',
       panel.nPeriods >= 4,
       panel.nPeriods < 4 ? 'Membutuhkan minimal 4 periode untuk detrending stabil.' : null,
-      stataVars.map(v => `quietly reg ${v} c.tahun\npredict double dt_${v}, residuals`).join('\n')
+      stataVars.map(v => `quietly reg harm_${v} c.${timeVar}\npredict double dt_${v}, residuals`).join('\n')
     ),
     mkCandidate(
       'SPATIAL_ADJUSTMENT',
@@ -759,7 +760,7 @@ export function evaluateTransformationRecommendations(params: {
       'Mempertahankan variasi antarkota sambil menstabilkan rata-rata lintas tahun.',
       panel.nEntities >= 5,
       panel.nEntities < 5 ? 'Membutuhkan minimal 5 entitas per periode.' : null,
-      stataVars.map(v => `bysort tahun: egen double pmed_${v} = median(${v})\ngen double sp_${v} = ${v} - pmed_${v}`).join('\n')
+      stataVars.map(v => `bysort ${timeVar}: egen double pmed_${v} = median(harm_${v})\ngen double sp_${v} = harm_${v} - pmed_${v}`).join('\n')
     ),
     mkCandidate(
       'MISSING_LISTWISE_COMPLETE',
@@ -782,7 +783,7 @@ export function evaluateTransformationRecommendations(params: {
       true,
       null,
       stataVars
-        .map(v => `_pctile ${v}, p(2.5 97.5)\ngen double w_${v} = min(max(${v}, r(r1)), r(r2)) if !missing(${v})`)
+        .map(v => `_pctile harm_${v}, p(2.5 97.5)\ngen double w_${v} = min(max(harm_${v}, r(r1)), r(r2)) if !missing(harm_${v})`)
         .join('\n')
     ),
     mkCandidate(

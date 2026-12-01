@@ -17,16 +17,24 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 export function getAuthSecret(): string {
-  return (
+  const envSecret =
     process.env.KEY_ENCRYPTION_SECRET ||
     process.env.AUTH_SECRET ||
     process.env.SERVICE_ROLE ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.API_ANON ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.GEMINI_API_KEY ||
-    'analyzer-hmac-secret-key-2026'
-  );
+    process.env.GEMINI_API_KEY;
+
+  if (envSecret && envSecret.trim().length > 0) {
+    return envSecret.trim();
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'Server authentication secret is not configured. Set AUTH_SECRET or KEY_ENCRYPTION_SECRET in environment variables.'
+    );
+  }
+
+  return 'analyzer-dev-hmac-secret-local-only';
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -70,7 +78,9 @@ export async function signSession(uid: string, username: string): Promise<string
 
 export async function verifySession(token: string | undefined | null): Promise<SessionPayload | null> {
   if (!token || !token.includes('.')) return null;
-  const [body, signature] = token.split('.');
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, signature] = parts;
   if (!body || !signature) return null;
 
   try {

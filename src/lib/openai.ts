@@ -5,6 +5,7 @@
 
 import { CEDScores, IndicatorItem, RubricItem, RubricType } from './types';
 import { buildAnalysisPrompt, buildCEDPrompt, extractAndParseJSON, normalizeScores, preprocessTextForCED } from './gemini';
+import { assertExternalUrlDnsSafe, validateExternalHttpsUrl } from './url-guard';
 
 export interface OpenAIAnalysisOptions {
   companyCode: string;
@@ -28,16 +29,62 @@ export interface OpenAIAnalysisResult {
 }
 
 export const DEFAULT_OPENAI_MODELS = [
-  { id: 'gpt-4o', label: 'gpt-4o ⭐ (Flagship Multimodal & Fast)' },
-  { id: 'gpt-4o-mini', label: 'gpt-4o-mini (Hemat Kuota & Ringan)' },
-  { id: 'gpt-4-turbo', label: 'gpt-4-turbo (High Accuracy Reasoning)' },
-  { id: 'o1-mini', label: 'o1-mini (Reasoning Model)' }
+  { id: 'gpt-5-mini', label: 'gpt-5-mini ⚡ (Fast & Efficient Reasoning)' },
+  { id: 'gpt-5', label: 'gpt-5 ⭐ (Flagship Reasoning)' },
+  { id: 'gpt-4.1', label: 'gpt-4.1 (High Precision Document Extraction)' },
+  { id: 'gpt-4.1-mini', label: 'gpt-4.1-mini (Fast & Low-Cost)' },
+  { id: 'gpt-4o', label: 'gpt-4o (Flagship Multimodal & Fast)' },
+  { id: 'gpt-4o-mini', label: 'gpt-4o-mini (Hemat Kuota & Ringan)' }
 ];
+
+const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
 
 export function getCleanBaseUrl(baseUrl?: string): string {
   let url = (baseUrl || '').trim();
-  if (!url) return 'https://api.openai.com/v1';
+  if (!url) return DEFAULT_OPENAI_BASE_URL;
   return url.replace(/\/+$/, '');
+}
+
+function validateProviderBaseUrl(rootUrl: string): { valid: boolean; error?: string } {
+  if (rootUrl === DEFAULT_OPENAI_BASE_URL) return { valid: true };
+  // Izinkan localhost hanya saat development lokal (misal Ollama), tolak di production untuk cegah SSRF
+  if (process.env.NODE_ENV !== 'production') {
+    try {
+      const u = new URL(rootUrl);
+      if ((u.protocol === 'http:' || u.protocol === 'https:') && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) {
+        return { valid: true };
+      }
+    } catch {
+      return { valid: false, error: 'Format Base URL tidak valid.' };
+    }
+  }
+  const check = validateExternalHttpsUrl(rootUrl);
+  return { valid: check.valid, error: check.error };
+}
+
+function isReasoningStyleOpenAIModel(model: string): boolean {
+  return /^(o1|o3|o4|gpt-5)/i.test(model.trim());
+}
+
+async function fetchOpenAIWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const isDefaultEndpoint = url.startsWith(`${DEFAULT_OPENAI_BASE_URL}/`) || url === DEFAULT_OPENAI_BASE_URL;
+  if (!isDefaultEndpoint) {
+    const dnsCheck = await assertExternalUrlDnsSafe(url);
+    if (!dnsCheck.valid) {
+      throw new Error(`SSRF Guard: ${dnsCheck.error}`);
+    }
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal, redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) {
+      throw new Error(`Redirect HTTP ${res.status} dari endpoint AI ditolak demi perlindungan SSRF.`);
+    }
+    return res;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function testOpenAIConnection(params: {
@@ -52,22 +99,31 @@ export async function testOpenAIConnection(params: {
 
   const model = (params.model || 'gpt-4o-mini').trim();
   const rootUrl = getCleanBaseUrl(params.baseUrl);
+  const urlCheck = validateProviderBaseUrl(rootUrl);
+  if (!urlCheck.valid) {
+    return { success: false, message: `Base URL ditolak: ${urlCheck.error}` };
+  }
   const endpoint = `${rootUrl}/chat/completions`;
+  const isReasoning = isReasoningStyleOpenAIModel(model);
+  const bodyPayload: Record<string, any> = {
+    model,
+    messages: [{ role: 'user', content: 'Ping test. Reply with OK.' }],
+    ...(isReasoning ? { max_completion_tokens: 16 } : { max_tokens: 8, temperature: 0 })
+  };
 
   try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cleanKey}`
+    const res = await fetchOpenAIWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cleanKey}`
+        },
+        body: JSON.stringify(bodyPayload)
       },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: 'Ping test. Reply with OK.' }],
-        max_tokens: 5,
-        temperature: 0
-      })
-    });
+      15000
+    );
 
     if (res.ok) {
       return {
@@ -84,21 +140,36 @@ export async function testOpenAIConnection(params: {
       message: `Gagal koneksi ke ${model}: ${errMsg}`
     };
   } catch (err: any) {
+    const msg = err?.name === 'AbortError' ? 'Koneksi timeout (>15 detik).' : err.message;
     return {
       success: false,
-      message: `Gagal menghubungi endpoint (${rootUrl}): ${err.message}`
+      message: `Gagal menghubungi endpoint (${rootUrl}): ${msg}`
     };
   }
 }
 
 export async function analyzeWithOpenAI(options: OpenAIAnalysisOptions): Promise<OpenAIAnalysisResult> {
-  const apiKey = (options.apiKey || (typeof process !== 'undefined' ? process.env.OPENAI_API_KEY : '') || '').trim();
+  const rawBaseUrl = (options.baseUrl || (typeof process !== 'undefined' ? process.env.OPENAI_BASE_URL : '') || '').trim();
+  const rootUrl = getCleanBaseUrl(rawBaseUrl);
+  const isCustomBaseUrl = rootUrl !== DEFAULT_OPENAI_BASE_URL;
+
+  const urlCheck = validateProviderBaseUrl(rootUrl);
+  if (!urlCheck.valid) {
+    throw new Error(`OpenAI Base URL ditolak demi keamanan SSRF: ${urlCheck.error}`);
+  }
+
+  // Jangan pernah kirimkan OPENAI_API_KEY milik server ke endpoint pihak ketiga kustom
+  const envKey = !isCustomBaseUrl && typeof process !== 'undefined' ? process.env.OPENAI_API_KEY || '' : '';
+  const apiKey = (options.apiKey || envKey).trim();
   if (!apiKey) {
-    throw new Error('OPENAI_API_KEY belum dikonfigurasi. Masukkan API Key di tab Pengaturan atau file .env.local.');
+    throw new Error(
+      isCustomBaseUrl
+        ? 'API Key wajib diisi saat menggunakan Base URL kustom (kunci server tidak diteruskan ke host pihak ketiga).'
+        : 'OPENAI_API_KEY belum dikonfigurasi. Masukkan API Key di tab Pengaturan atau file .env.local.'
+    );
   }
 
   const model = (options.model || (typeof process !== 'undefined' ? process.env.DEFAULT_OPENAI_MODEL : '') || 'gpt-4o-mini').trim();
-  const rootUrl = getCleanBaseUrl(options.baseUrl || (typeof process !== 'undefined' ? process.env.OPENAI_BASE_URL : ''));
   const endpoint = `${rootUrl}/chat/completions`;
 
   const prompt = buildAnalysisPrompt({
@@ -129,28 +200,42 @@ export async function analyzeWithOpenAI(options: OpenAIAnalysisOptions): Promise
     ? `\n\n=== AI ASSISTANT SKILL DIRECTIVES (HIGHEST PRIORITY) ===\n${options.skillContent.trim()}\nYou must strictly apply all rules, methodology, and extraction directives from the skill above.`
     : '';
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`
+  const isReasoning = isReasoningStyleOpenAIModel(model);
+  const systemText = `You are an expert auditor for corporate sustainability and disclosure indicators. ${keysInstruction} ${rubricInstruction}${skillDirective} Strictly output a valid JSON object.`;
+
+  const requestPayload: Record<string, any> = isReasoning
+    ? {
+        model,
+        messages: [
+          { role: 'developer', content: systemText },
+          { role: 'user', content: userContent }
+        ],
+        response_format: { type: 'json_object' },
+        max_completion_tokens: 4096
+      }
+    : {
+        model,
+        messages: [
+          { role: 'system', content: systemText },
+          { role: 'user', content: userContent }
+        ],
+        response_format: { type: 'json_object' },
+        max_tokens: 4096,
+        temperature: 0.1
+      };
+
+  const res = await fetchOpenAIWithTimeout(
+    endpoint,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`
+      },
+      body: JSON.stringify(requestPayload)
     },
-    body: JSON.stringify({
-      model,
-      messages: [
-        {
-          role: 'system',
-          content: `You are an expert auditor for corporate sustainability and disclosure indicators. ${keysInstruction} ${rubricInstruction}${skillDirective} Strictly output a valid JSON object.`
-        },
-        {
-          role: 'user',
-          content: userContent
-        }
-      ],
-      response_format: { type: 'json_object' },
-      temperature: 0.1
-    })
-  });
+    45000
+  );
 
   if (!res.ok) {
     const errBody = await res.json().catch(() => null);
@@ -165,6 +250,9 @@ export async function analyzeWithOpenAI(options: OpenAIAnalysisOptions): Promise
   }
 
   const parsedRaw = extractAndParseJSON(rawText, customKeys);
+  if (Object.keys(parsedRaw).length === 0) {
+    throw new Error(`Model OpenAI (${model}) tidak mengembalikan objek JSON indikator yang dapat diparse.`);
+  }
   const scores = normalizeScores(parsedRaw, customKeys, options.rubric, options.rubricType);
 
   return {

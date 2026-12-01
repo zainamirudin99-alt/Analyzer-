@@ -54,14 +54,17 @@ CREATE TABLE IF NOT EXISTS public.ced_results (
         ec1 + ec2 + ec3 + rc1 + rc2 + rc3 + rc4 + acc1 + acc2
     ) STORED,
     disclosure_level VARCHAR(50) DEFAULT 'Rendah',
-    model_used VARCHAR(100) DEFAULT 'gemini-3.7-flash',
+    model_used VARCHAR(100) DEFAULT 'gemini-3.8-flash',
     created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
     updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
 );
 
+REVOKE ALL ON TABLE public.ced_results FROM anon, authenticated;
+GRANT ALL ON TABLE public.ced_results TO postgres, service_role;
 ALTER TABLE public.ced_results ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Public All Access" ON public.ced_results;
-CREATE POLICY "Public All Access" ON public.ced_results FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Service Role Only CED Results" ON public.ced_results;
+CREATE POLICY "Service Role Only CED Results" ON public.ced_results FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- Tabel Keep-Alive Heartbeat (Mencegah Supabase Pause)
 CREATE TABLE IF NOT EXISTS public.ced_heartbeat (
@@ -71,15 +74,19 @@ CREATE TABLE IF NOT EXISTS public.ced_heartbeat (
     status TEXT DEFAULT 'active_keepalive'
 );
 
+REVOKE ALL ON TABLE public.ced_heartbeat FROM anon, authenticated;
+GRANT ALL ON TABLE public.ced_heartbeat TO postgres, service_role;
 ALTER TABLE public.ced_heartbeat ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Public Access Heartbeat" ON public.ced_heartbeat;
-CREATE POLICY "Public Access Heartbeat" ON public.ced_heartbeat FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Service Role Only Heartbeat" ON public.ced_heartbeat;
+CREATE POLICY "Service Role Only Heartbeat" ON public.ced_heartbeat FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- Function RPC untuk Loop Heartbeat Otomatis
 CREATE OR REPLACE FUNCTION public.keepalive_ping()
 RETURNS TABLE(last_ping TIMESTAMPTZ, ping_count BIGINT, status TEXT) 
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
 BEGIN
     RETURN QUERY
@@ -92,7 +99,8 @@ BEGIN
     RETURNING public.ced_heartbeat.last_ping, public.ced_heartbeat.ping_count, public.ced_heartbeat.status;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION public.keepalive_ping() TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.keepalive_ping() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.keepalive_ping() TO service_role;
 
 -- Jadwal pg_cron otomatis setiap 6 jam (tetap aktif walau web/dashboard tidak dibuka)
 DO $$
@@ -104,7 +112,7 @@ EXCEPTION WHEN OTHERS THEN
     RAISE NOTICE 'pg_cron tidak tersedia (%)', SQLERRM;
 END $$;
 
--- Tabel Akun Aplikasi (username + password, tanpa email)
+-- Tabel Akun Aplikasi (username + password, tanpa email) — khusus service_role
 CREATE TABLE IF NOT EXISTS public.app_users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     username VARCHAR(32) NOT NULL UNIQUE CHECK (username ~ '^[a-z0-9_.-]{3,32}$'),
@@ -119,21 +127,25 @@ ALTER TABLE public.app_users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEF
 ALTER TABLE public.app_users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
 ALTER TABLE public.app_users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_app_users_username ON public.app_users(username);
-GRANT ALL ON TABLE public.app_users TO postgres, anon, authenticated, service_role;
+REVOKE ALL ON TABLE public.app_users FROM anon, authenticated;
+GRANT ALL ON TABLE public.app_users TO postgres, service_role;
 ALTER TABLE public.app_users ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "App Server Access Users" ON public.app_users;
-CREATE POLICY "App Server Access Users" ON public.app_users FOR ALL TO anon, authenticated, service_role USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Service Role Only App Users" ON public.app_users;
+CREATE POLICY "Service Role Only App Users" ON public.app_users FOR ALL TO service_role USING (true) WITH CHECK (true);
 
--- Tabel fallback app_settings
+-- Tabel fallback app_settings — khusus service_role
 CREATE TABLE IF NOT EXISTS public.app_settings (
     key VARCHAR(100) PRIMARY KEY,
     value TEXT NOT NULL,
     updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now()) NOT NULL
 );
-GRANT ALL ON TABLE public.app_settings TO postgres, anon, authenticated, service_role;
+REVOKE ALL ON TABLE public.app_settings FROM anon, authenticated;
+GRANT ALL ON TABLE public.app_settings TO postgres, service_role;
 ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Public Access App Settings" ON public.app_settings;
-CREATE POLICY "Public Access App Settings" ON public.app_settings FOR ALL TO anon, authenticated, service_role USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Service Role Only App Settings" ON public.app_settings;
+CREATE POLICY "Service Role Only App Settings" ON public.app_settings FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- (Opsional) Tabel Kustom Preset Indikator & Custom AI Skills:
 CREATE TABLE IF NOT EXISTS public.custom_indicator_presets (
@@ -143,8 +155,12 @@ CREATE TABLE IF NOT EXISTS public.custom_indicator_presets (
     indicators JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
 );
+REVOKE ALL ON TABLE public.custom_indicator_presets FROM anon, authenticated;
+GRANT ALL ON TABLE public.custom_indicator_presets TO postgres, service_role;
 ALTER TABLE public.custom_indicator_presets ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Public Presets" ON public.custom_indicator_presets FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Public Presets" ON public.custom_indicator_presets;
+DROP POLICY IF EXISTS "Service Role Only Presets" ON public.custom_indicator_presets;
+CREATE POLICY "Service Role Only Presets" ON public.custom_indicator_presets FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 CREATE TABLE IF NOT EXISTS public.custom_ai_skills (
     id TEXT PRIMARY KEY,
@@ -153,8 +169,12 @@ CREATE TABLE IF NOT EXISTS public.custom_ai_skills (
     content TEXT NOT NULL,
     created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
 );
+REVOKE ALL ON TABLE public.custom_ai_skills FROM anon, authenticated;
+GRANT ALL ON TABLE public.custom_ai_skills TO postgres, service_role;
 ALTER TABLE public.custom_ai_skills ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Public Skills" ON public.custom_ai_skills FOR ALL USING (true) WITH CHECK (true);`;
+DROP POLICY IF EXISTS "Public Skills" ON public.custom_ai_skills;
+DROP POLICY IF EXISTS "Service Role Only Skills" ON public.custom_ai_skills;
+CREATE POLICY "Service Role Only Skills" ON public.custom_ai_skills FOR ALL TO service_role USING (true) WITH CHECK (true);`;
 
 const getTabButtonStyle = (isActive: boolean): React.CSSProperties => ({
   flex: 1,

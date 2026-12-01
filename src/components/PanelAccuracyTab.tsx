@@ -29,7 +29,7 @@ import {
   UploadCloud
 } from 'lucide-react';
 import { computeAccuracyEDA } from '@/lib/panel-accuracy-correlation';
-import { generatePanelAccuracyCSV } from '@/lib/panel-accuracy-export-xlsx';
+import { generatePanelAccuracyCSV } from '@/lib/panel-accuracy-export-csv';
 import {
    evaluateAccuracyPreprocessingRecommendations,
   executePanelAccuracyPipeline
@@ -797,6 +797,8 @@ export const PanelAccuracyTab: React.FC = () => {
     setRecommendation(null);
   };
 
+  const recommendationFailedRef = React.useRef<boolean>(false);
+
   // Step 3 Multi-Scenario Evaluation
   const handleRunScenarioRecommendation = useCallback(() => {
     if (rawRows.length === 0 || sources.length < 2) return;
@@ -806,16 +808,21 @@ export const PanelAccuracyTab: React.FC = () => {
         dataset: panelDataset,
         allowNegativeValues: preprocessing.allowNegativeValues
       });
+      recommendationFailedRef.current = false;
       setRecommendation(rec);
     } catch {
-      // ignore if dataset incomplete
+      recommendationFailedRef.current = true;
     } finally {
       setIsRecommending(false);
     }
   }, [rawRows.length, sources.length, panelDataset, preprocessing.allowNegativeValues]);
 
   useEffect(() => {
-    if (currentStep === 3 && !recommendation && !isRecommending) {
+    recommendationFailedRef.current = false;
+  }, [panelDataset, preprocessing.allowNegativeValues]);
+
+  useEffect(() => {
+    if (currentStep === 3 && !recommendation && !isRecommending && !recommendationFailedRef.current) {
       handleRunScenarioRecommendation();
     }
   }, [currentStep, recommendation, isRecommending, handleRunScenarioRecommendation]);

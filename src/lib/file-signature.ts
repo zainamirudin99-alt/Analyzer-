@@ -34,10 +34,11 @@ export function validateFileSignature(buffer: Buffer): FileValidationResult {
     buffer[2] === 0x03 &&
     buffer[3] === 0x04
   ) {
-    const rawString = buffer.toString('utf-8', 0, Math.min(buffer.length, 100000));
-    
-    // Tolak file makro .xlsm (memuat vbaProject.bin)
-    if (rawString.includes('vbaProject.bin') || rawString.includes('macroEnabled')) {
+    // Scan penuh terhadap buffer ZIP agar vbaProject.bin yang berada di akhir arsip tidak lolos
+    if (
+      buffer.includes(Buffer.from('vbaProject.bin', 'utf-8')) ||
+      buffer.includes(Buffer.from('macroEnabled', 'utf-8'))
+    ) {
       return {
         isValid: false,
         isMacroEnabled: true,
@@ -45,8 +46,12 @@ export function validateFileSignature(buffer: Buffer): FileValidationResult {
       };
     }
 
-    // Pastikan ini adalah spreadsheet OpenXML (memuat xl/ atau workbook.xml)
-    if (rawString.includes('xl/') || rawString.includes('workbook.xml') || rawString.includes('[Content_Types].xml')) {
+    // Pastikan ini adalah spreadsheet OpenXML (memuat xl/ atau workbook.xml atau [Content_Types].xml)
+    if (
+      buffer.includes(Buffer.from('xl/', 'utf-8')) ||
+      buffer.includes(Buffer.from('workbook.xml', 'utf-8')) ||
+      buffer.includes(Buffer.from('[Content_Types].xml', 'utf-8'))
+    ) {
       return { isValid: true, format: 'xlsx' };
     }
 
@@ -113,8 +118,20 @@ export function validateFileSignature(buffer: Buffer): FileValidationResult {
   }
 
   if (!hasNullByte) {
-    // Validasi apakah terdapat pemisah baris dan karakter teks
+    // Validasi apakah terdapat pemisah baris dan karakter teks, namun tolak HTML/SVG/XML palsu
     const textPreview = buffer.toString('utf-8', 0, checkLength);
+    const trimmedPreview = textPreview.trimStart().toLowerCase();
+    if (
+      trimmedPreview.startsWith('<!doctype html') ||
+      trimmedPreview.startsWith('<html') ||
+      trimmedPreview.startsWith('<svg') ||
+      trimmedPreview.startsWith('<script')
+    ) {
+      return {
+        isValid: false,
+        error: 'Konten HTML/SVG/Script tidak valid sebagai dataset CSV.'
+      };
+    }
     if (textPreview.includes('\n') || textPreview.includes(',') || textPreview.includes(';')) {
       return { isValid: true, format: 'csv' };
     }
@@ -127,11 +144,15 @@ export function validateFileSignature(buffer: Buffer): FileValidationResult {
 }
 
 /**
- * Netralisasi Formula Injection (CSV Injection)
- * Menetralkan sel yang diawali karakter eksekusi formula: '=', '+', '-', '@'
+ * Netralisasi Formula Injection (CSV / Excel Injection)
+ * Menetralkan sel yang diawali karakter eksekusi formula: '=', '+', '-', '@', '\t', '\r'
+ * sesuai AGENTS.md §5 (seluruh sel teks berawalan karakter tersebut dinetralkan; nilai bertipe number tidak disentuh).
  */
 export function sanitizeCellValue(val: unknown): unknown {
   if (typeof val === 'string') {
+    if (val.startsWith('\t') || val.startsWith('\r')) {
+      return `'${val}`;
+    }
     const trimmed = val.trim();
     if (['=', '+', '-', '@'].some(char => trimmed.startsWith(char))) {
       return `'${val}`;

@@ -41,6 +41,9 @@ export interface PanelModelResult {
   sigma_e: number;
   rho?: number;
   theta?: number;
+  corrUiXb?: number;
+  tMin?: number;
+  tMax?: number;
   fStat?: number;
   fPValue?: number;
   waldChi2?: number;

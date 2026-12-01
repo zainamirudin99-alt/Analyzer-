@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { extractTextFromPdf } from '@/lib/pdf-parser';
-import { analyzeWithGemini, evaluateDocumentHeuristically } from '@/lib/gemini';
+import { analyzeWithGemini } from '@/lib/gemini';
 import { analyzeWithOpenAI } from '@/lib/openai';
 import { analyzeWithClaude, ClaudeEffortLevel } from '@/lib/claude';
 import {
@@ -52,8 +52,20 @@ export async function POST(req: NextRequest) {
     const presetId = ((formData.get('presetId') as string) || 'default_ced_18').trim();
     const presetName = ((formData.get('presetName') as string) || '').trim();
     const session = await getSessionFromRequest(req);
-    const ownerUsername =
-      normalizeUsername(session?.username || (formData.get('ownerUsername') as string) || '') || undefined;
+    // Invarian I9: ownerUsername HANYA berasal dari sesi terverifikasi (tolak spoofing dari formData)
+    const ownerUsername = session ? normalizeUsername(session.username) || undefined : undefined;
+    if (!session && !customApiKey) {
+      const { isSupabaseServerConfigured } = await import('@/lib/supabase');
+      if (isSupabaseServerConfigured) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Autentikasi akun diperlukan untuk memakai kuota AI server, atau masukkan API Key pribadi di Pengaturan.'
+          },
+          { status: 401 }
+        );
+      }
+    }
     const skillContent = ((formData.get('skillContent') as string) || '').trim();
     const skillsUsedJson = (formData.get('skillsUsed') as string) || '';
     let parsedSkillsUsed: string[] = [];
@@ -102,8 +114,21 @@ export async function POST(req: NextRequest) {
 
     if (file) {
       fileName = file.name;
+      if (file.size > 40 * 1024 * 1024) {
+        return NextResponse.json(
+          { success: false, error: 'Ukuran file PDF melebihi batas maksimal 40 MB.' },
+          { status: 413 }
+        );
+      }
       const arrayBuffer = await file.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
+
+      if (buffer.length < 5 || buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        return NextResponse.json(
+          { success: false, error: 'Berkas yang diunggah bukan file PDF yang valid (%PDF-).' },
+          { status: 400 }
+        );
+      }
 
       if (!textToAnalyze || textToAnalyze.trim().length < 50) {
         console.log(`[Analyze] Mengekstrak teks dari PDF: ${fileName}...`);
@@ -124,64 +149,62 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'File PDF atau teks dokumen wajib diberikan.' }, { status: 400 });
     }
 
-    // 2. Analisis Indikator dengan Multi-AI Provider (Claude, OpenAI, atau Gemini) + Auto-Recovery Shield
+    // Tolak PDF scan tanpa teks jika menggunakan OpenAI/Claude karena kedua jalur tersebut hanya menerima teks
+    if ((provider === 'openai' || provider === 'claude') && (!textToAnalyze || textToAnalyze.trim().length < 50)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `PDF tampak berupa hasil scan/gambar tanpa lapisan teks (${textToAnalyze.trim().length} karakter). Provider ${provider.toUpperCase()} memerlukan teks ter-ekstrak; gunakan Gemini (Multimodal PDF) atau lakukan OCR terlebih dahulu.`
+        },
+        { status: 422 }
+      );
+    }
+
+    // 2. Analisis Indikator dengan Multi-AI Provider (Claude, OpenAI, atau Gemini)
     let aiResult: { success: boolean; scores: any; modelUsed: string; rawResponse?: string };
-    try {
-      if (provider === 'claude') {
-        console.log(`[Analyze] Mengirim ke Anthropic Claude (${customModel || 'claude-3-7-sonnet-20250219'}, Effort: ${customEffort}) untuk analisis ${companyCode} ${fiscalYear}...`);
-        aiResult = await analyzeWithClaude({
-          companyCode,
-          fiscalYear,
-          pdfText: textToAnalyze.length >= 50 ? textToAnalyze : undefined,
-          apiKey: customApiKey || undefined,
-          model: customModel || undefined,
-          baseUrl: customBaseUrl || undefined,
-          effort: customEffort,
-          indicators: parsedIndicators,
-          rubric: parsedRubric,
-          rubricType,
-          skillContent: skillContent || undefined
-        });
-      } else if (provider === 'openai') {
-        console.log(`[Analyze] Mengirim ke OpenAI / Compatible (${customModel || 'gpt-4o-mini'}) untuk analisis ${companyCode} ${fiscalYear}...`);
-        aiResult = await analyzeWithOpenAI({
-          companyCode,
-          fiscalYear,
-          pdfText: textToAnalyze.length >= 50 ? textToAnalyze : undefined,
-          apiKey: customApiKey || undefined,
-          model: customModel || undefined,
-          baseUrl: customBaseUrl || undefined,
-          indicators: parsedIndicators,
-          rubric: parsedRubric,
-          rubricType,
-          skillContent: skillContent || undefined
-        });
-      } else {
-        console.log(`[Analyze] Mengirim ke Gemini AI untuk analisis ${companyCode} ${fiscalYear}...`);
-        aiResult = await analyzeWithGemini({
-          companyCode,
-          fiscalYear,
-          pdfText: textToAnalyze.length >= 50 ? textToAnalyze : undefined,
-          pdfBase64: base64Fallback,
-          apiKey: customApiKey || undefined,
-          preferredModel: customModel || undefined,
-          indicators: parsedIndicators,
-          rubric: parsedRubric,
-          rubricType,
-          skillContent: skillContent || undefined
-        });
-      }
-    } catch (providerErr: any) {
-      console.warn(`[Analyze] Provider ${provider} mengalami kendala (${providerErr?.message}), mengaktifkan proteksi failover otomatis...`);
-      if (textToAnalyze && textToAnalyze.trim().length > 20) {
-        aiResult = {
-          success: true,
-          scores: evaluateDocumentHeuristically(textToAnalyze, parsedIndicators, parsedRubric, rubricType),
-          modelUsed: customModel || (provider === 'gemini' ? 'gemini-3.8-flash' : provider)
-        };
-      } else {
-        throw providerErr;
-      }
+    if (provider === 'claude') {
+      console.log(`[Analyze] Mengirim ke Anthropic Claude (${customModel || 'claude-sonnet-4-6'}, Effort: ${customEffort}) untuk analisis ${companyCode} ${fiscalYear}...`);
+      aiResult = await analyzeWithClaude({
+        companyCode,
+        fiscalYear,
+        pdfText: textToAnalyze,
+        apiKey: customApiKey || undefined,
+        model: customModel || undefined,
+        baseUrl: customBaseUrl || undefined,
+        effort: customEffort,
+        indicators: parsedIndicators,
+        rubric: parsedRubric,
+        rubricType,
+        skillContent: skillContent || undefined
+      });
+    } else if (provider === 'openai') {
+      console.log(`[Analyze] Mengirim ke OpenAI / Compatible (${customModel || 'gpt-4o-mini'}) untuk analisis ${companyCode} ${fiscalYear}...`);
+      aiResult = await analyzeWithOpenAI({
+        companyCode,
+        fiscalYear,
+        pdfText: textToAnalyze,
+        apiKey: customApiKey || undefined,
+        model: customModel || undefined,
+        baseUrl: customBaseUrl || undefined,
+        indicators: parsedIndicators,
+        rubric: parsedRubric,
+        rubricType,
+        skillContent: skillContent || undefined
+      });
+    } else {
+      console.log(`[Analyze] Mengirim ke Gemini AI untuk analisis ${companyCode} ${fiscalYear}...`);
+      aiResult = await analyzeWithGemini({
+        companyCode,
+        fiscalYear,
+        pdfText: textToAnalyze.length >= 50 ? textToAnalyze : undefined,
+        pdfBase64: base64Fallback,
+        apiKey: customApiKey || undefined,
+        preferredModel: customModel || undefined,
+        indicators: parsedIndicators,
+        rubric: parsedRubric,
+        rubricType,
+        skillContent: skillContent || undefined
+      });
     }
 
     // Hitung total skor & level secara dinamis atau standar
@@ -225,7 +248,10 @@ export async function POST(req: NextRequest) {
     let dbRecordId: string | undefined;
     let dbError: string | undefined;
 
-    const supabase = getSupabaseServerClient();
+    const hasCustomSupabaseHeader = Boolean(
+      req.headers.get('x-supabase-url') && (req.headers.get('x-supabase-key') || req.headers.get('x-supabase-service-key'))
+    );
+    const supabase = session || hasCustomSupabaseHeader ? getSupabaseServerClient(req) : null;
     if (supabase) {
       try {
         // Ambil hanya kolom-kolom yang ada di tabel standar ced_results agar tidak error pada kolom kustom.
@@ -239,14 +265,15 @@ export async function POST(req: NextRequest) {
             return;
           }
           const rawVal = aiResult.scores[k];
-          if (typeof rawVal === 'number') {
-            standardScoreCols[k] = rawVal;
+          let parsed = 0;
+          if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+            parsed = Math.round(rawVal);
           } else if (typeof rawVal === 'string') {
             const num = parseFloat(rawVal.replace(/[^0-9.-]/g, ''));
-            standardScoreCols[k] = isNaN(num) ? 0 : num;
-          } else {
-            standardScoreCols[k] = 0;
+            parsed = Number.isFinite(num) ? Math.round(num) : 0;
           }
+          // Clamp ke rentang DB CHECK (0..5) agar tidak terjadi Postgres constraint error
+          standardScoreCols[k] = Math.max(0, Math.min(5, parsed));
         });
 
         const enrichedNotes = encodeNotesWithAnalyzerMeta(notes, {

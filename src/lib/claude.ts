@@ -6,6 +6,7 @@
 
 import { CEDScores, IndicatorItem, RubricItem, RubricType } from './types';
 import { buildAnalysisPrompt, buildCEDPrompt, extractAndParseJSON, normalizeScores, preprocessTextForCED } from './gemini';
+import { assertExternalUrlDnsSafe, validateExternalHttpsUrl } from './url-guard';
 
 export type ClaudeEffortLevel = 'low' | 'medium' | 'high' | 'hard' | 'extra';
 
@@ -65,32 +66,27 @@ export const CLAUDE_MODEL_CATEGORIES: ClaudeModelCategory[] = [
     category: '1. Claude Opus (Penalaran Ekstrem & Arsitektur Kompleks)',
     models: [
       { id: 'claude-opus-5-5', label: 'Claude Opus 5.5 (Flagship penalaran mendalam & agentic workflow)', supportsThinking: true },
-      { id: 'claude-opus-5', label: 'Claude Opus 5 (Analisis riset ilmiah & logika tingkat tinggi)', supportsThinking: true },
-      { id: 'claude-opus-4-5', label: 'Claude Opus 4.5 (Penalaran matematika & evaluasi multi-tahap)', supportsThinking: true },
-      { id: 'claude-3-opus-20240229', label: 'Claude 3 Opus (Versi arsip/legacy)', supportsThinking: false }
+      { id: 'claude-opus-4-6', label: 'Claude Opus 4.6 (Penalaran riset ilmiah & evaluasi multi-tahap)', supportsThinking: true }
     ]
   },
   {
     category: '2. Claude Sonnet (Keseimbangan Terbaik, Coding, & Serbaguna)',
     models: [
       { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (Standar utama coding lanjutan & tool use)', supportsThinking: true },
-      { id: 'claude-sonnet-5', label: 'Claude Sonnet 5 (Sintesis data, penulisan, & integrasi sistem)', supportsThinking: true },
-      { id: 'claude-3-7-sonnet-20250219', label: 'Claude Sonnet 4 / 3.7 (Hybrid reasoning & adaptive thinking)', supportsThinking: true },
-      { id: 'claude-3-5-sonnet-20241022', label: 'Claude 3.5 Sonnet (Versi populer untuk coding & Artifacts)', supportsThinking: false }
+      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 ⭐ (Hybrid reasoning & audit dokumen seimbang)', supportsThinking: true }
     ]
   },
   {
     category: '3. Claude Haiku (Cepat, Ringan, & Hemat Biaya)',
     models: [
       { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5 (Inferensi instan generasi terbaru)', supportsThinking: true },
-      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5 (Klasifikasi teks & otomatisasi skala besar)', supportsThinking: true },
-      { id: 'claude-3-5-haiku-20241022', label: 'Claude 3.5 Haiku (Operasional real-time & volume tinggi)', supportsThinking: false }
+      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5 (Klasifikasi teks & otomatisasi skala besar)', supportsThinking: true }
     ]
   },
   {
     category: '4. Seri Khusus / Riset',
     models: [
-      { id: 'claude-fable-5-1', label: 'Claude Fable 5.1 (Long-horizon planning & tugas otonom mendalam)', supportsThinking: true }
+      { id: 'claude-fable-5-2', label: 'Claude Fable 5.2 (Long-horizon planning & tugas otonom mendalam)', supportsThinking: true }
     ]
   }
 ];
@@ -119,21 +115,50 @@ export interface ClaudeAnalysisResult {
   error?: string;
 }
 
+const DEFAULT_CLAUDE_BASE_URL = 'https://api.anthropic.com/v1';
+
 export function getCleanClaudeBaseUrl(baseUrl?: string): string {
   let url = (baseUrl || '').trim();
-  if (!url) return 'https://api.anthropic.com/v1';
+  if (!url) return DEFAULT_CLAUDE_BASE_URL;
   return url.replace(/\/+$/, '');
+}
+
+function validateClaudeBaseUrl(rootUrl: string): { valid: boolean; error?: string } {
+  if (rootUrl === DEFAULT_CLAUDE_BASE_URL) return { valid: true };
+  const check = validateExternalHttpsUrl(rootUrl);
+  return { valid: check.valid, error: check.error };
+}
+
+async function fetchClaudeWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const isDefaultEndpoint = url.startsWith(`${DEFAULT_CLAUDE_BASE_URL}/`) || url === DEFAULT_CLAUDE_BASE_URL;
+  if (!isDefaultEndpoint) {
+    const dnsCheck = await assertExternalUrlDnsSafe(url);
+    if (!dnsCheck.valid) {
+      throw new Error(`SSRF Guard: ${dnsCheck.error}`);
+    }
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal, redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) {
+      throw new Error(`Redirect HTTP ${res.status} dari endpoint Claude ditolak demi perlindungan SSRF.`);
+    }
+    return res;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function isExtendedThinkingModel(modelId: string): boolean {
   const model = ALL_CLAUDE_MODELS.find(m => m.id === modelId);
   if (model) return Boolean(model.supportsThinking);
-  // Default heuristik untuk model baru/kustom yang mengandung sonnet-3-7, opus, 5, atau fable
-  return /3-7|opus|sonnet-5|haiku-5|fable/i.test(modelId);
+  // Default heuristik untuk model baru/kustom yang mendukung extended thinking (tidak termasuk Claude 3.0/3.5 legacy)
+  return /3-7-sonnet|opus-4|opus-5|sonnet-4|sonnet-5|haiku-4|haiku-5|fable/i.test(modelId);
 }
 
 /**
- * Uji koneksi API Key Claude ke endpoint Anthropic /v1/messages
+ * Uji koneksi API Key Claude ke endpoint Anthropic /v1/messages (ringan tanpa membakar kuota thinking token)
  */
 export async function testClaudeConnection(params: {
   apiKey: string;
@@ -146,49 +171,34 @@ export async function testClaudeConnection(params: {
     return { success: false, message: 'API Key Claude belum diisi. Masukkan API Key dari Anthropic Console.' };
   }
 
-  const model = (params.model || 'claude-3-7-sonnet-20250219').trim();
+  const model = (params.model || 'claude-sonnet-4-6').trim();
   const rootUrl = getCleanClaudeBaseUrl(params.baseUrl);
+  const urlCheck = validateClaudeBaseUrl(rootUrl);
+  if (!urlCheck.valid) {
+    return { success: false, message: `Base URL Claude ditolak: ${urlCheck.error}` };
+  }
   const endpoint = `${rootUrl}/messages`;
   const effortLevel = params.effort || 'medium';
   const effortConfig = CLAUDE_EFFORT_CONFIGS[effortLevel] || CLAUDE_EFFORT_CONFIGS.medium;
 
-  const tryRequest = async (useThinking: boolean) => {
-    const payload: Record<string, any> = {
-      model,
-      max_tokens: useThinking ? effortConfig.maxTokens : 20,
-      messages: [{ role: 'user', content: 'Ping test. Balas singkat dengan kata OK.' }]
-    };
-
-    if (useThinking) {
-      payload.thinking = {
-        type: 'enabled',
-        budget_tokens: effortConfig.budgetTokens
-      };
-    }
-
-    return fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': cleanKey,
-        'anthropic-version': '2023-06-01'
-      },
-      body: JSON.stringify(payload)
-    });
-  };
-
   try {
-    const shouldTryThinking = isExtendedThinkingModel(model);
-    let res = await tryRequest(shouldTryThinking);
-
-    // Jika gagal karena parameter thinking tidak didukung oleh model tertentu, coba ulang tanpa thinking
-    if (!res.ok && shouldTryThinking) {
-      const errClone = await res.clone().json().catch(() => null);
-      const errMsg = errClone?.error?.message || '';
-      if (/thinking/i.test(errMsg) || /budget/i.test(errMsg) || /unsupported/i.test(errMsg)) {
-        res = await tryRequest(false);
-      }
-    }
+    const res = await fetchClaudeWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': cleanKey,
+          'anthropic-version': '2023-06-01'
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 16,
+          messages: [{ role: 'user', content: 'Ping test. Balas singkat dengan kata OK.' }]
+        })
+      },
+      15000
+    );
 
     if (res.ok) {
       return {
@@ -205,9 +215,10 @@ export async function testClaudeConnection(params: {
       message: `Gagal koneksi ke Claude (${model}): ${errMsg}`
     };
   } catch (err: any) {
+    const msg = err?.name === 'AbortError' ? 'Koneksi timeout (>15 detik).' : err.message;
     return {
       success: false,
-      message: `Gagal menghubungi endpoint Anthropic (${rootUrl}): ${err.message}`
+      message: `Gagal menghubungi endpoint Anthropic (${rootUrl}): ${msg}`
     };
   }
 }
@@ -216,13 +227,27 @@ export async function testClaudeConnection(params: {
  * Eksekusi analisis dokumen CED menggunakan model Anthropic Claude
  */
 export async function analyzeWithClaude(options: ClaudeAnalysisOptions): Promise<ClaudeAnalysisResult> {
-  const apiKey = (options.apiKey || (typeof process !== 'undefined' ? process.env.ANTHROPIC_API_KEY : '') || '').trim();
-  if (!apiKey) {
-    throw new Error('ANTHROPIC_API_KEY belum dikonfigurasi. Masukkan API Key di tab Pengaturan.');
+  const rawBaseUrl = (options.baseUrl || (typeof process !== 'undefined' ? process.env.ANTHROPIC_BASE_URL : '') || '').trim();
+  const rootUrl = getCleanClaudeBaseUrl(rawBaseUrl);
+  const isCustomBaseUrl = rootUrl !== DEFAULT_CLAUDE_BASE_URL;
+
+  const urlCheck = validateClaudeBaseUrl(rootUrl);
+  if (!urlCheck.valid) {
+    throw new Error(`Anthropic Base URL ditolak demi keamanan SSRF: ${urlCheck.error}`);
   }
 
-  const model = (options.model || (typeof process !== 'undefined' ? process.env.DEFAULT_CLAUDE_MODEL : '') || 'claude-3-7-sonnet-20250219').trim();
-  const rootUrl = getCleanClaudeBaseUrl(options.baseUrl || (typeof process !== 'undefined' ? process.env.ANTHROPIC_BASE_URL : ''));
+  // Jangan pernah kirimkan ANTHROPIC_API_KEY milik server ke Base URL pihak ketiga
+  const envKey = !isCustomBaseUrl && typeof process !== 'undefined' ? process.env.ANTHROPIC_API_KEY || '' : '';
+  const apiKey = (options.apiKey || envKey).trim();
+  if (!apiKey) {
+    throw new Error(
+      isCustomBaseUrl
+        ? 'API Key Claude wajib diisi saat menggunakan Base URL kustom (kunci server tidak diteruskan ke host pihak ketiga).'
+        : 'ANTHROPIC_API_KEY belum dikonfigurasi. Masukkan API Key di tab Pengaturan.'
+    );
+  }
+
+  const model = (options.model || (typeof process !== 'undefined' ? process.env.DEFAULT_CLAUDE_MODEL : '') || 'claude-sonnet-4-6').trim();
   const endpoint = `${rootUrl}/messages`;
 
   const effortLevel = options.effort || 'medium';
@@ -281,15 +306,19 @@ export async function analyzeWithClaude(options: ClaudeAnalysisOptions): Promise
       };
     }
 
-    return fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01'
+    return fetchClaudeWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01'
+        },
+        body: JSON.stringify(payload)
       },
-      body: JSON.stringify(payload)
-    });
+      50000
+    );
   };
 
   const shouldTryThinking = isExtendedThinkingModel(model);
@@ -326,6 +355,9 @@ export async function analyzeWithClaude(options: ClaudeAnalysisOptions): Promise
   }
 
   const parsedRaw = extractAndParseJSON(rawText, customKeys);
+  if (Object.keys(parsedRaw).length === 0) {
+    throw new Error(`Model Claude (${model}) tidak mengembalikan objek JSON indikator yang dapat diparse.`);
+  }
   const scores = normalizeScores(parsedRaw, customKeys, options.rubric, options.rubricType);
 
   return {

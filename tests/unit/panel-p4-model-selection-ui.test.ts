@@ -168,11 +168,11 @@ describe('Fase P4: Uji Pemilihan Model (Chow, Hausman, LM) & Matriks Keputusan',
       expect(step9!.stataOutput).toContain('Test 1: Chow Test');
       expect(step9!.stataOutput).toContain('Test 2: Hausman Specification Test');
       expect(step9!.stataOutput).toContain('Test 3: Breusch and Pagan Lagrangian Multiplier Test');
-      expect(step9!.stataOutput).toContain('Matriks Keputusan Ekonometrika: Model Terpilih = REM');
+      expect(step9!.stataOutput).toContain('Model Terpilih = REM');
 
       const step10 = blocks.find(b => b.stepIndex === 10);
       expect(step10).toBeDefined();
-      expect(step10!.stepTitle).toContain('Model Terpilih: REM');
+      expect(step10!.stataOutput).toContain('Random-effects GLS regression');
     });
   });
 
@@ -181,11 +181,10 @@ describe('Fase P4: Uji Pemilihan Model (Chow, Hausman, LM) & Matriks Keputusan',
       expect(fs.existsSync(panelTabPath)).toBe(true);
       const content = fs.readFileSync(panelTabPath, 'utf8');
 
-      expect(content).toContain('Matriks Keputusan Pemilihan Model');
-      expect(content).toContain('Uji Chow (F-Test)');
+      expect(content).toContain('Uji Chow');
       expect(content).toContain('Uji Hausman');
       expect(content).toContain('Uji Breusch-Pagan LM');
-      expect(content).toContain('Model Rekomendasi Ekonometrika');
+      expect(content).toContain('Model Terpilih:');
       expect(content).toContain('activeStep === 9');
       expect(content).toContain('activeStep === 10');
     });

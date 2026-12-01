@@ -42,34 +42,48 @@ export function parseSpssSav(buffer: Buffer): ParsedDatasetResult {
   let offset = 176; // Start of records after 176-byte header
   let longNamesMap: Record<string, string> = {};
 
-  // Record loop
-  while (offset < buffer.length) {
+  // Record loop with strict bounds & monotonic advance guards (prevents infinite-loop DoS on malformed .sav)
+  let recordIterations = 0;
+  const MAX_SAV_DICT_RECORDS = 100_000;
+  while (offset + 4 <= buffer.length && recordIterations < MAX_SAV_DICT_RECORDS) {
+    recordIterations++;
+    const prevOffset = offset;
     const recType = isLittleEndian ? buffer.readInt32LE(offset) : buffer.readInt32BE(offset);
     offset += 4;
 
     if (recType === 2) {
-      // Variable Record
+      // Variable Record (requires at least 28 bytes)
+      if (offset + 28 > buffer.length) break;
       const varType = isLittleEndian ? buffer.readInt32LE(offset) : buffer.readInt32BE(offset);
       const hasLabel = (isLittleEndian ? buffer.readInt32LE(offset + 4) : buffer.readInt32BE(offset + 4)) !== 0;
       const nMissing = isLittleEndian ? buffer.readInt32LE(offset + 8) : buffer.readInt32BE(offset + 8);
       const printFormat = isLittleEndian ? buffer.readInt32LE(offset + 12) : buffer.readInt32BE(offset + 12);
-      const writeFormat = isLittleEndian ? buffer.readInt32LE(offset + 16) : buffer.readInt32BE(offset + 16);
-      
+
       const shortName = buffer.toString('ascii', offset + 20, offset + 28).trim().replace(/\0/g, '');
       offset += 28;
 
       let varLabel = '';
       if (hasLabel) {
+        if (offset + 4 > buffer.length) break;
         const labelLen = isLittleEndian ? buffer.readInt32LE(offset) : buffer.readInt32BE(offset);
         offset += 4;
+        if (labelLen < 0 || labelLen > buffer.length - offset) {
+          throw new Error('Header label variabel SPSS .sav rusak atau panjang negatif.');
+        }
         // Padded to 4-byte multiple
         const paddedLen = Math.ceil(labelLen / 4) * 4;
+        if (offset + paddedLen > buffer.length) {
+          throw new Error('Panjang label variabel SPSS .sav melampaui ukuran berkas.');
+        }
         varLabel = buffer.toString('utf-8', offset, offset + labelLen).trim().replace(/\0/g, '');
         offset += paddedLen;
       }
 
-      // Skip missing values (nMissing * 8 bytes)
+      // Skip missing values (nMissing * 8 bytes; valid SPSS range is -3..3)
       const absMissing = Math.abs(nMissing);
+      if (absMissing > 3 || offset + absMissing * 8 > buffer.length) {
+        throw new Error('Deklarasi missing values SPSS .sav tidak valid.');
+      }
       offset += absMissing * 8;
 
       if (shortName) {
@@ -82,26 +96,47 @@ export function parseSpssSav(buffer: Buffer): ParsedDatasetResult {
       }
     } else if (recType === 3) {
       // Value labels
+      if (offset + 4 > buffer.length) break;
       const count = isLittleEndian ? buffer.readInt32LE(offset) : buffer.readInt32BE(offset);
       offset += 4;
+      if (count < 0 || count > 50_000) {
+        throw new Error('Jumlah value labels SPSS .sav tidak valid.');
+      }
       for (let i = 0; i < count; i++) {
+        if (offset + 9 > buffer.length) {
+          throw new Error('Rekaman value label SPSS .sav terpotong.');
+        }
         offset += 8; // value double
         const labelLen = buffer.readUInt8(offset);
         offset += 1;
         const padded = Math.ceil((labelLen + 1) / 8) * 8 - 1;
+        if (padded < 0 || offset + padded > buffer.length) {
+          throw new Error('Panjang value label SPSS .sav melampaui ukuran berkas.');
+        }
         offset += padded;
       }
     } else if (recType === 4) {
       // Value label variable indices
+      if (offset + 4 > buffer.length) break;
       const count = isLittleEndian ? buffer.readInt32LE(offset) : buffer.readInt32BE(offset);
+      if (count < 0 || count * 4 > buffer.length - offset - 4) {
+        throw new Error('Jumlah indeks variabel value label SPSS .sav tidak valid.');
+      }
       offset += 4 + count * 4;
     } else if (recType === 7) {
       // Subtype records
+      if (offset + 12 > buffer.length) break;
       const subtype = isLittleEndian ? buffer.readInt32LE(offset) : buffer.readInt32BE(offset);
       const size = isLittleEndian ? buffer.readInt32LE(offset + 4) : buffer.readInt32BE(offset + 4);
       const count = isLittleEndian ? buffer.readInt32LE(offset + 8) : buffer.readInt32BE(offset + 8);
       offset += 12;
+      if (size < 0 || count < 0) {
+        throw new Error('Ukuran rekaman ekstensi SPSS .sav negatif.');
+      }
       const totalBytes = size * count;
+      if (!Number.isSafeInteger(totalBytes) || totalBytes > buffer.length - offset) {
+        throw new Error('Ukuran rekaman ekstensi SPSS .sav melampaui batas berkas.');
+      }
 
       if (subtype === 13) {
         // Long variable names table: "SHORTNAME=LongName\tSHORTNAME2=LongName2"
@@ -117,12 +152,17 @@ export function parseSpssSav(buffer: Buffer): ParsedDatasetResult {
       offset += totalBytes;
     } else if (recType === 999) {
       // End of dictionary, data starts
-      const filler = isLittleEndian ? buffer.readInt32LE(offset) : buffer.readInt32BE(offset);
-      offset += 4;
+      if (offset + 4 <= buffer.length) {
+        offset += 4;
+      }
       break;
     } else {
       // Unknown record, break to avoid runaway
       break;
+    }
+
+    if (offset <= prevOffset) {
+      throw new Error('Struktur biner SPSS .sav rusak (offset tidak maju).');
     }
   }
 

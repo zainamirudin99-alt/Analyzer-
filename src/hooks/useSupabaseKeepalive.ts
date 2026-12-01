@@ -7,14 +7,20 @@ import { useEffect, useRef } from 'react';
  * Melakukan ping ringan periodik ke /api/cron/keepalive saat aplikasi dibuka di tab browser.
  * Berjalan tanpa memblokir rendering UI dan sepenuhnya aman dari error/offline.
  */
-export function useSupabaseKeepalive(intervalMs: number = 15 * 60 * 1000) {
+export function useSupabaseKeepalive(intervalMs: number = 6 * 60 * 60 * 1000) {
   const isMountedRef = useRef<boolean>(true);
 
   useEffect(() => {
     isMountedRef.current = true;
+    const STORAGE_KEY = 'analyzer_last_keepalive_ts';
 
     const triggerPing = async () => {
       try {
+        if (typeof window !== 'undefined') {
+          const last = Number(localStorage.getItem(STORAGE_KEY) || '0');
+          if (Date.now() - last < intervalMs) return;
+          localStorage.setItem(STORAGE_KEY, String(Date.now()));
+        }
         await fetch('/api/cron/keepalive', {
           method: 'GET',
           headers: { 'x-client-heartbeat': 'web-browser' },
@@ -25,24 +31,16 @@ export function useSupabaseKeepalive(intervalMs: number = 15 * 60 * 1000) {
       }
     };
 
-    // Ping pertama dilakukan 3 detik setelah halaman stabil
+    // Ping pasif maksimal 1x per interval (default 6 jam) agar hemat kuota Vercel Free
     const initialTimer = setTimeout(() => {
       if (isMountedRef.current) {
         triggerPing();
       }
-    }, 3000);
-
-    // Looping heartbeat setiap interval (default 15 menit)
-    const intervalTimer = setInterval(() => {
-      if (isMountedRef.current && typeof document !== 'undefined' && !document.hidden) {
-        triggerPing();
-      }
-    }, intervalMs);
+    }, 5000);
 
     return () => {
       isMountedRef.current = false;
       clearTimeout(initialTimer);
-      clearInterval(intervalTimer);
     };
   }, [intervalMs]);
 }

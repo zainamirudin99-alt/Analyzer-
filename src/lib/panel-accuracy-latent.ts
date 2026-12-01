@@ -508,8 +508,10 @@ export function fitBayesianLatentMeasurementModel(params: {
         const r2Draw = new Array(J);
         for (let j = 0; j < J; j++) {
           const signalVarNorm = lambdaStar[j] * lambdaStar[j] * empVarThetaNorm;
+          // Exact ISO 5725 decomposition: E[(Y_j - theta)^2] = (alpha_j + (lambda_j - 1) * E[theta])^2 + (lambda_j - 1)^2 Var(theta) + sigma_j^2
+          const effAlphaNorm = alphaStarNorm[j] + (lambdaStar[j] - 1) * empThetaMeanNorm;
           const mseTotNorm =
-            alphaStarNorm[j] * alphaStarNorm[j] +
+            effAlphaNorm * effAlphaNorm +
             (lambdaStar[j] - 1) * (lambdaStar[j] - 1) * empVarThetaNorm +
             errVarNorm[j];
           rmseDraw[j] = Math.sqrt(Math.max(0, mseTotNorm)) * globalScale;
@@ -621,9 +623,9 @@ export function fitBayesianLatentMeasurementModel(params: {
     const errorVariance = meanOf(flatV);
     const errorSd = meanOf(flatSd);
     const totalLatentRmse = meanOf(flatRmse);
-    const totalLatentMse = totalLatentRmse * totalLatentRmse;
     const posteriorExpectedLoss =
       flatRmse.reduce((s, r) => s + r * r, 0) / Math.max(1, flatRmse.length);
+    const totalLatentMse = posteriorExpectedLoss;
     const scaleDistortionComponent =
       Math.abs(loadingLambda - 1) * Math.sqrt(Math.max(0, avgEmpVarTheta));
     const reliabilityR2 = meanOf(flatR2);

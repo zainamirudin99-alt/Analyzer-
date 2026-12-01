@@ -282,7 +282,7 @@ export function computeComparativeSourceRanking(params: {
   }
 
   // 3. Check statistical superiority against rank #2
-  if (second.isStatisticallyIndistinguishableFromTop) {
+  if (second && second.isStatisticallyIndistinguishableFromTop) {
     const pUsed =
       pairFixedEffects.smallClusterWarning && second.pValueVsTopWildBootstrap !== null
         ? second.pValueVsTopWildBootstrap

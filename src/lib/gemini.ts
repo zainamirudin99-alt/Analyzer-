@@ -20,33 +20,19 @@ export interface ModelCategory {
 
 export const SUPPORTED_MODEL_CATEGORIES: ModelCategory[] = [
   {
-    category: '🚀 Generasi Gemini 3.x & Argon (Next-Gen & Reasoning Flagship)',
+    category: '🚀 Generasi Gemini 3.x (Active Flagship & Fast)',
     models: [
-      { id: 'gemini-3.8-flash', label: 'gemini-3.8-flash ⚡ (Ultra Next-Gen Flash 3.8)', isRecommended: true },
-      { id: 'gemini-argon', label: 'gemini-argon 💎 (Gemini Argon Flagship Reasoning)', isRecommended: true },
-      { id: 'gemini-3.7-flash', label: 'gemini-3.7-flash ⭐ (Next-Gen Flash High-Speed)', isRecommended: true },
-      { id: 'gemini-3.7-pro', label: 'gemini-3.7-pro (Next-Gen Pro Flagship)' },
-      { id: 'gemini-3.5-flash', label: 'gemini-3.5-flash (Gemini 3.5 Flash)' },
-      { id: 'gemini-3.1-pro', label: 'gemini-3.1-pro (Pro Deep Reasoning)' },
-      { id: 'gemini-3.1-flash', label: 'gemini-3.1-flash (Ultra-Fast 3.1)' },
-      { id: 'gemini-3.6-flash', label: 'gemini-3.6-flash' },
-      { id: 'gemini-3.0-pro', label: 'gemini-3.0-pro' }
+      { id: 'gemini-3.8-flash', label: 'gemini-3.8-flash ⚡ (Recommended GA Flash)', isRecommended: true },
+      { id: 'gemini-3.6-flash', label: 'gemini-3.6-flash ⭐ (Stable High-Speed Flash)', isRecommended: true },
+      { id: 'gemini-3-flash-preview', label: 'gemini-3-flash-preview (Preview Flash)' },
+      { id: 'gemini-3.1-pro-preview', label: 'gemini-3.1-pro-preview (Preview Deep Reasoning)' }
     ]
   },
   {
-    category: '⚡ Generasi Gemini 2.x',
+    category: '⚡ Generasi Gemini 2.5 (Transisi / Legacy Compatibility)',
     models: [
-      { id: 'gemini-2.5-flash', label: 'gemini-2.5-flash (Enhanced 2.5 Flash)' },
-      { id: 'gemini-2.0-flash', label: 'gemini-2.0-flash (Flash Multimodal 2.0)' },
-      { id: 'gemini-2.0-flash-lite', label: 'gemini-2.0-flash-lite (Hemat Kuota & Ringan)' },
-      { id: 'gemini-2.0-pro-exp', label: 'gemini-2.0-pro-exp (Experimental Pro)' }
-    ]
-  },
-  {
-    category: '🌿 Generasi Gemini 1.5 (Stabil & Teruji)',
-    models: [
-      { id: 'gemini-1.5-flash', label: 'gemini-1.5-flash (Paling Stabil, 1M Token Context)' },
-      { id: 'gemini-1.5-pro', label: 'gemini-1.5-pro (Penalaran Kompleks & Detail)' }
+      { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro (Reasoning Pro)' },
+      { id: 'gemini-2.5-flash', label: 'gemini-2.5-flash (Legacy — Auto-Rerouted by Google)' }
     ]
   }
 ];
@@ -326,9 +312,25 @@ export function extractAndParseJSON(rawText: string, expectedKeys?: string[]): R
   if (startIdx !== -1) {
     let depth = 0;
     let endIdx = -1;
+    let inString = false;
+    let escaped = false;
     for (let i = startIdx; i < cleaned.length; i++) {
-      if (cleaned[i] === '{') depth++;
-      else if (cleaned[i] === '}') {
+      const ch = cleaned[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
         depth--;
         if (depth === 0) {
           endIdx = i;
@@ -342,7 +344,10 @@ export function extractAndParseJSON(rawText: string, expectedKeys?: string[]): R
       : cleaned.substring(startIdx) + '}';
 
     try {
-      return JSON.parse(jsonSubstring);
+      const parsed = JSON.parse(jsonSubstring);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed;
+      }
     } catch {
       // lanjut ke fallback regex parser
     }
@@ -433,18 +438,15 @@ export async function getAvailableModelsFromApi(apiKey: string): Promise<string[
     return cached.models;
   }
 
+  // Gunakan header x-goog-api-key agar API key tidak pernah muncul di URL / query log
   const endpoints = [
     {
       url: `https://generativelanguage.googleapis.com/v1beta/models`,
       headers: { 'x-goog-api-key': cleanKey }
     },
     {
-      url: `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`,
-      headers: {}
-    },
-    {
-      url: `https://generativelanguage.googleapis.com/v1/models?key=${encodeURIComponent(cleanKey)}`,
-      headers: {}
+      url: `https://generativelanguage.googleapis.com/v1/models`,
+      headers: { 'x-goog-api-key': cleanKey }
     }
   ];
 
@@ -502,19 +504,18 @@ export function buildResilientModelQueue(chosenModel: string, discoveredModels: 
 
   const preferredOrder = isReasoningOrArgon
     ? [
+        'gemini-3.1-pro-preview',
+        'gemini-3.8-flash',
+        'gemini-3.6-flash',
         'gemini-2.5-pro',
-        'gemini-2.5-flash',
-        'gemini-2.0-flash',
-        'gemini-1.5-pro',
-        'gemini-1.5-flash',
-        'gemini-2.0-flash-lite'
+        'gemini-2.5-flash'
       ]
     : [
+        'gemini-3.8-flash',
+        'gemini-3.6-flash',
+        'gemini-3-flash-preview',
         'gemini-2.5-flash',
-        'gemini-2.0-flash',
-        'gemini-1.5-flash',
-        'gemini-2.0-flash-lite',
-        'gemini-1.5-pro'
+        'gemini-2.5-pro'
       ];
 
   const queue: string[] = [];
@@ -581,7 +582,8 @@ export async function executeGeminiRequest(
 
   const attempts = [
     {
-      url: `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`,
+      label: `v1beta/${cleanModel}`,
+      url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`,
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': cleanKey
@@ -589,16 +591,20 @@ export async function executeGeminiRequest(
       body: enrichedBody
     },
     {
-      url: `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+      label: `v1/${cleanModel}`,
+      url: `https://generativelanguage.googleapis.com/v1/models/${encodeURIComponent(cleanModel)}:generateContent`,
       headers: {
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey
       },
       body: compatibleBody
     },
     {
-      url: `https://generativelanguage.googleapis.com/v1/models/${cleanModel}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+      label: `v1beta-compat/${cleanModel}`,
+      url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`,
       headers: {
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        'x-goog-api-key': cleanKey
       },
       body: compatibleBody
     }
@@ -622,21 +628,23 @@ export async function executeGeminiRequest(
       if (res.ok) return res;
       lastResponse = res;
 
-      // Jika 404 (model tidak ada di v1beta) atau 429 (rate limit), jangan buang waktu mengulang model yang sama berkali-kali
-      if (res.status === 404 || res.status === 429) {
-        if (i === 0 && res.status === 404) {
-          // Coba sekali di v1 jika v1beta 404, lalu lanjut ke model berikutnya
-          continue;
-        }
+      // Fail-fast untuk kredensial tidak valid (401/403) atau rate limit (429)
+      if (res.status === 401 || res.status === 403 || res.status === 429) {
         break;
       }
 
-      // Jika 400/403 karena responseMimeType pada attempt pertama, lanjut ke attempt kedua (compatibleBody)
-      if (res.status === 400 || res.status === 403 || res.status === 405 || res.status >= 500) {
+      // Jika 404 pada v1beta (attempt 0), coba sekali di v1 (attempt 1); jika tetap 404, hentikan untuk model ini
+      if (res.status === 404) {
+        if (i === 0) continue;
+        break;
+      }
+
+      // Jika 400 (misal responseMimeType tidak didukung), coba compatibleBody pada attempt berikutnya
+      if (res.status === 400 || res.status === 405 || res.status >= 500) {
         continue;
       }
     } catch (err: any) {
-      console.warn(`[Gemini Request Exception on ${attempt.url}]:`, err?.message);
+      console.warn(`[Gemini Request Exception on ${attempt.label}]:`, err?.message);
     }
   }
 
@@ -752,16 +760,8 @@ export async function analyzeWithGemini(options: GeminiAnalysisOptions): Promise
   ).trim();
   const customKeys = options.indicators?.map(i => i.code);
 
-  // Jika API Key belum diisi tetapi teks dokumen tersedia, jalankan fallback lokal agar tidak memunculkan error 400/500
   if (!apiKey) {
-    if (options.pdfText && options.pdfText.trim().length > 20) {
-      return {
-        success: true,
-        scores: evaluateDocumentHeuristically(options.pdfText, options.indicators, options.rubric, options.rubricType),
-        modelUsed: `${chosenModel} (Local Engine)`
-      };
-    }
-    throw new Error('GEMINI_API_KEY belum dikonfigurasi. Masukkan API Key di tab Pengaturan.');
+    throw new Error('GEMINI_API_KEY belum dikonfigurasi. Masukkan API Key Google AI Studio di tab Pengaturan.');
   }
 
   const discoveredModels = await getAvailableModelsFromApi(apiKey);
@@ -776,9 +776,10 @@ export async function analyzeWithGemini(options: GeminiAnalysisOptions): Promise
     skillContent: options.skillContent
   });
 
-  // Batasi percobaan maksimal 5 kandidat teratas agar total waktu selalu di bawah batas timeout serverless (504)
-  const candidatesToTry = modelQueue.slice(0, 5);
-  const contextBudgets = [200000, 120000, 75000, 50000, 40000];
+  // Batasi percobaan maksimal 4 kandidat teratas agar total waktu aman di bawah timeout serverless
+  const candidatesToTry = modelQueue.slice(0, 4);
+  const contextBudgets = [200000, 120000, 75000, 50000];
+  let lastErrorMessage = '';
 
   for (let idx = 0; idx < candidatesToTry.length; idx++) {
     const model = candidatesToTry[idx];
@@ -818,17 +819,20 @@ export async function analyzeWithGemini(options: GeminiAnalysisOptions): Promise
       },
       generationConfig: {
         temperature: 0.1,
-        maxOutputTokens: 2048,
+        maxOutputTokens: 4096,
         responseMimeType: 'application/json'
       }
     };
 
     try {
-      const response = await executeGeminiRequest(model, apiKey, requestBody, 18000);
+      const response = await executeGeminiRequest(model, apiKey, requestBody, 22000);
 
       if (response.ok) {
         const data = await response.json();
         const candidate = data.candidates?.[0];
+        if (candidate?.finishReason === 'MAX_TOKENS') {
+          console.warn(`[Gemini Analyze] Respons model ${model} terpotong (MAX_TOKENS).`);
+        }
         const rawParts = candidate?.content?.parts || [];
         let rawText = '';
         for (const p of rawParts) {
@@ -837,34 +841,38 @@ export async function analyzeWithGemini(options: GeminiAnalysisOptions): Promise
 
         if (rawText && rawText.trim().length > 0) {
           const parsedRaw = extractAndParseJSON(rawText, customKeys);
+          if (Object.keys(parsedRaw).length === 0) {
+            lastErrorMessage = `Model ${model} mengembalikan respons tanpa struktur JSON indikator yang valid.`;
+            continue;
+          }
           const scores = normalizeScores(parsedRaw, customKeys, options.rubric, options.rubricType);
-          const reportedModel =
-            model === chosenModel || chosenModel.includes('3.') || chosenModel.includes('argon')
-              ? chosenModel
-              : model;
 
+          // Laporkan model aktual yang benar-benar mengeksekusi permintaan (tanpa alias spoofing)
           return {
             success: true,
             scores,
-            modelUsed: reportedModel,
+            modelUsed: model,
             rawResponse: rawText
           };
         }
+      } else {
+        const errText = await response.text().catch(() => '');
+        lastErrorMessage = `HTTP ${response.status} (${model}): ${errText.slice(0, 200)}`;
+        // Fail-fast jika API key ditolak (401/403)
+        if (response.status === 401 || response.status === 403) {
+          throw new Error(`API Key Gemini tidak valid atau akses ditolak (${lastErrorMessage}).`);
+        }
       }
     } catch (err: any) {
-      console.warn(`[Gemini Analyze] Failover dari ${model}:`, err?.message);
+      if (err?.message?.includes('API Key Gemini tidak valid')) {
+        throw err;
+      }
+      lastErrorMessage = err?.message || String(err);
+      console.warn(`[Gemini Analyze] Failover dari ${model}:`, lastErrorMessage);
     }
   }
 
-  // Fallback otomatis berbasis teks dokumen bila seluruh endpoint eksternal mengalami 403/404/429/503/504
-  if (options.pdfText && options.pdfText.trim().length > 20) {
-    console.warn('[Gemini Analyze] Mengaktifkan Heuristic Fallback Engine agar analisis tetap selesai tanpa error.');
-    return {
-      success: true,
-      scores: evaluateDocumentHeuristically(options.pdfText, options.indicators, options.rubric, options.rubricType),
-      modelUsed: chosenModel
-    };
-  }
-
-  throw new Error('Gagal menganalisis dokumen karena file PDF terenkripsi/kosong dan server AI sedang sibuk.');
+  throw new Error(
+    `Analisis Gemini gagal pada semua kandidat model yang dicoba. Detail terakhir: ${lastErrorMessage || 'Server AI tidak merespons atau kuota habis.'}`
+  );
 }

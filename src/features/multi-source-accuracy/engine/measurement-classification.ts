@@ -14,21 +14,14 @@ function canonicalUnitGroup(unit: string): {
   group: 'MASS_RATE' | 'MOLE_FRACTION' | 'CONCENTRATION_DENSITY' | 'UNKNOWN_OR_CUSTOM';
   deterministicMultiplierToKt: number | null;
 } {
+  const rawTrimmed = unit.trim().replace(/\s+/g, ' ');
   const u = normalizeToken(unit);
   if (!u || u === 'satuan asli') {
     return { group: 'UNKNOWN_OR_CUSTOM', deterministicMultiplierToKt: null };
   }
-  if (/^(kt|gg|kiloton|kilo\s*ton|gigagram)/i.test(u)) {
-    return { group: 'MASS_RATE', deterministicMultiplierToKt: 1 };
-  }
-  if (/^(mt|tg|megaton|teragram|juta\s*ton)/i.test(u)) {
-    return { group: 'MASS_RATE', deterministicMultiplierToKt: 1000 };
-  }
-  if (/^(t|ton|tonne|mg)(\s|\/|$)/i.test(u)) {
-    return { group: 'MASS_RATE', deterministicMultiplierToKt: 0.001 };
-  }
-  if (/^(kg)(\s|\/|$)/i.test(u)) {
-    return { group: 'MASS_RATE', deterministicMultiplierToKt: 1e-6 };
+  // Periksa konsentrasi massa per volume & fraksi mol TERLEBIH DAHULU agar "mg/m3" tidak pernah terbaca sebagai Megagram!
+  if (/ug\/m3|ug\/m³|mg\/m3|mg\/m³|µg\/m³|µg\/m3|μg\/m³|μg\/m3/i.test(u)) {
+    return { group: 'CONCENTRATION_DENSITY', deterministicMultiplierToKt: null };
   }
   if (/molec|cm2|cm²/i.test(u)) {
     return { group: 'MOLE_FRACTION', deterministicMultiplierToKt: null };
@@ -36,8 +29,18 @@ function canonicalUnitGroup(unit: string): {
   if (/ppm|ppb|xco2/i.test(u)) {
     return { group: 'MOLE_FRACTION', deterministicMultiplierToKt: null };
   }
-  if (/ug\/m3|mg\/m3|µg\/m³|µg\/m3/i.test(u)) {
-    return { group: 'CONCENTRATION_DENSITY', deterministicMultiplierToKt: null };
+  if (/^(kt|gg|kiloton|kilo\s*ton|gigagram)/i.test(u)) {
+    return { group: 'MASS_RATE', deterministicMultiplierToKt: 1 };
+  }
+  if (/^(mt|tg|megaton|teragram|juta\s*ton)/i.test(u)) {
+    return { group: 'MASS_RATE', deterministicMultiplierToKt: 1000 };
+  }
+  // Megagram (Mg, huruf besar M) = 1 ton metrik; bedakan dari miligram (mg)!
+  if (/^Mg(\s|\/|$)/.test(rawTrimmed) || /^(t|ton|tonne|megagram)(\s|\/|$)/i.test(u)) {
+    return { group: 'MASS_RATE', deterministicMultiplierToKt: 0.001 };
+  }
+  if (/^(kg)(\s|\/|$)/i.test(u)) {
+    return { group: 'MASS_RATE', deterministicMultiplierToKt: 1e-6 };
   }
   return { group: 'UNKNOWN_OR_CUSTOM', deterministicMultiplierToKt: null };
 }

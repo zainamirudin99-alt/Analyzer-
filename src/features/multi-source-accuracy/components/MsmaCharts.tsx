@@ -33,7 +33,15 @@ function exportSvgElement(svgEl: SVGSVGElement | null, filenameBase: string, for
   bgRect.setAttribute('fill', '#ffffff');
   clone.insertBefore(bgRect, clone.firstChild);
 
-  const xml = new XMLSerializer().serializeToString(clone);
+  const xml = new XMLSerializer()
+    .serializeToString(clone)
+    .replace(/var\(--text\)/g, '#0f172a')
+    .replace(/var\(--text-secondary\)/g, '#334155')
+    .replace(/var\(--text-muted\)/g, '#475569')
+    .replace(/var\(--border\)/g, '#cbd5e1')
+    .replace(/var\(--border-light\)/g, '#e2e8f0')
+    .replace(/var\(--surface-muted\)/g, '#f8fafc')
+    .replace(/var\(--surface\)/g, '#ffffff');
   const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
 
   if (format === 'svg') {
@@ -42,12 +50,15 @@ function exportSvgElement(svgEl: SVGSVGElement | null, filenameBase: string, for
     a.href = url;
     a.download = `${filenameBase}.svg`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     return;
   }
 
   const url = URL.createObjectURL(svgBlob);
   const img = new Image();
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+  };
   img.onload = () => {
     const scale = 2;
     const canvas = document.createElement('canvas');
@@ -65,7 +76,7 @@ function exportSvgElement(svgEl: SVGSVGElement | null, filenameBase: string, for
         a.href = pngUrl;
         a.download = `${filenameBase}.png`;
         a.click();
-        URL.revokeObjectURL(pngUrl);
+        setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
       }, 'image/png');
     }
     URL.revokeObjectURL(url);
@@ -183,7 +194,7 @@ export const MsmaErrorVarianceChart: React.FC<{
       filenameBase="MSMA_01_Error_SD_Comparison"
       legendItems={[
         { label: 'Estimasi Titik σ̂_ε', color: '#2563eb' },
-        { label: 'Rentang 95% Entity-Cluster Bootstrap CI', color: '#0f172a' }
+        { label: 'Rentang 95% Entity-Cluster Bootstrap CI', color: 'var(--text)' }
       ]}
       interpretation={
         best.relativeRank === 1
@@ -198,14 +209,14 @@ export const MsmaErrorVarianceChart: React.FC<{
             const v = fr * maxVal;
             return (
               <g key={fr}>
-                <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="#cbd5e1" strokeDasharray="3 3" />
-                <text x={x} y={H - padB + 16} textAnchor="middle" fontSize="11" fill="#475569">
+                <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="var(--border)" strokeDasharray="3 3" />
+                <text x={x} y={H - padB + 16} textAnchor="middle" fontSize="11" fill="var(--text-muted)">
                   {fmtAdaptive(v)}
                 </text>
               </g>
             );
           })}
-          <text x={padL + plotW / 2} y={H - 6} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="#334155">
+          <text x={padL + plotW / 2} y={H - 6} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="var(--text-secondary)">
             Calibrated Error Standard Deviation σ̂_ε ({unit})
           </text>
 
@@ -222,7 +233,7 @@ export const MsmaErrorVarianceChart: React.FC<{
                 onMouseLeave={() => setHoverIdx(null)}
                 style={{ cursor: 'pointer' }}
               >
-                <text x={padL - 10} y={cy + 4} textAnchor="end" fontSize="12" fontWeight="700" fill="#0f172a">
+                <text x={padL - 10} y={cy + 4} textAnchor="end" fontSize="12" fontWeight="700" fill="var(--text)">
                   {e.relativeRank ? `#${e.relativeRank} ` : ''}{e.displayName.slice(0, 24)}
                 </text>
                 <rect
@@ -238,10 +249,10 @@ export const MsmaErrorVarianceChart: React.FC<{
                     {`${e.displayName}: Error SD = ${fmtAdaptive(e.errorStandardDeviation)} ${unit} | Error Var = ${fmtAdaptive(e.totalComparableErrorVariance)} | 95% CI [${fmtAdaptive(e.errorSdCi95[0])}, ${fmtAdaptive(e.errorSdCi95[1])}]`}
                   </title>
                 </rect>
-                <line x1={ciLo} y1={cy} x2={ciHi} y2={cy} stroke="#0f172a" strokeWidth={2} />
-                <line x1={ciLo} y1={cy - 6} x2={ciLo} y2={cy + 6} stroke="#0f172a" strokeWidth={2} />
-                <line x1={ciHi} y1={cy - 6} x2={ciHi} y2={cy + 6} stroke="#0f172a" strokeWidth={2} />
-                <text x={Math.max(padL + barW, ciHi) + 8} y={cy + 4} fontSize="11" fontWeight="700" fill="#1e293b">
+                <line x1={ciLo} y1={cy} x2={ciHi} y2={cy} stroke="var(--text)" strokeWidth={2} />
+                <line x1={ciLo} y1={cy - 6} x2={ciLo} y2={cy + 6} stroke="var(--text)" strokeWidth={2} />
+                <line x1={ciHi} y1={cy - 6} x2={ciHi} y2={cy + 6} stroke="var(--text)" strokeWidth={2} />
+                <text x={Math.max(padL + barW, ciHi) + 8} y={cy + 4} fontSize="11" fontWeight="700" fill="var(--text)">
                   {fmtAdaptive(e.errorStandardDeviation)}
                 </text>
               </g>
@@ -284,14 +295,14 @@ export const MsmaRelativeRankingChart: React.FC<{
             const x = padL + (pct / 100) * plotW;
             return (
               <g key={pct}>
-                <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="#cbd5e1" strokeDasharray="3 3" />
-                <text x={x} y={H - padB + 16} textAnchor="middle" fontSize="11" fill="#475569">
+                <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="var(--border)" strokeDasharray="3 3" />
+                <text x={x} y={H - padB + 16} textAnchor="middle" fontSize="11" fill="var(--text-muted)">
                   {pct}%
                 </text>
               </g>
             );
           })}
-          <text x={padL + plotW / 2} y={H - 6} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="#334155">
+          <text x={padL + plotW / 2} y={H - 6} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="var(--text-secondary)">
             Persentase Reliabilitas Sinyal &amp; Keyakinan Peringkat (%)
           </text>
 
@@ -301,7 +312,7 @@ export const MsmaRelativeRankingChart: React.FC<{
             const p1W = Math.max(2, (e.bootstrapRank1ProbPct / 100) * plotW);
             return (
               <g key={e.sourceId}>
-                <text x={padL - 10} y={cy + 4} textAnchor="end" fontSize="12" fontWeight="700" fill="#0f172a">
+                <text x={padL - 10} y={cy + 4} textAnchor="end" fontSize="12" fontWeight="700" fill="var(--text)">
                   {e.relativeRank ? `#${e.relativeRank} ` : ''}{e.displayName.slice(0, 24)}
                 </text>
                 <rect x={padL} y={cy - 13} width={r2W} height={11} rx={3} fill="#059669">
@@ -310,7 +321,7 @@ export const MsmaRelativeRankingChart: React.FC<{
                 <rect x={padL} y={cy + 1} width={p1W} height={11} rx={3} fill="#2563eb">
                   <title>{`${e.displayName} Bootstrap P(Rank #1) = ${e.bootstrapRank1ProbPct.toFixed(1)}%`}</title>
                 </rect>
-                <text x={padL + Math.max(r2W, p1W) + 8} y={cy + 4} fontSize="10.5" fontWeight="700" fill="#1e293b">
+                <text x={padL + Math.max(r2W, p1W) + 8} y={cy + 4} fontSize="10.5" fontWeight="700" fill="var(--text)">
                   R²={(e.etcCorrelationR2 * 100).toFixed(1)}% · P(#1)={e.bootstrapRank1ProbPct.toFixed(0)}%
                 </text>
               </g>
@@ -391,10 +402,10 @@ export const MsmaPairwiseScatterChart: React.FC<{
               const y = yOf(v);
               return (
                 <g key={fr}>
-                  <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="#e2e8f0" />
-                  <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#e2e8f0" />
-                  <text x={x} y={H - padB + 16} textAnchor="middle" fontSize="10.5" fill="#475569">{fmtAdaptive(v)}</text>
-                  <text x={padL - 8} y={y + 4} textAnchor="end" fontSize="10.5" fill="#475569">{fmtAdaptive(v)}</text>
+                  <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="var(--border-light)" />
+                  <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="var(--border-light)" />
+                  <text x={x} y={H - padB + 16} textAnchor="middle" fontSize="10.5" fill="var(--text-muted)">{fmtAdaptive(v)}</text>
+                  <text x={padL - 8} y={y + 4} textAnchor="end" fontSize="10.5" fill="var(--text-muted)">{fmtAdaptive(v)}</text>
                 </g>
               );
             })}
@@ -422,7 +433,7 @@ export const MsmaPairwiseScatterChart: React.FC<{
               </circle>
             ))}
 
-            <text x={padL + plotW / 2} y={H - 8} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="#334155">
+            <text x={padL + plotW / 2} y={H - 8} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="var(--text-secondary)">
               {active.sourceAName} ({unitA})
             </text>
             <text
@@ -431,7 +442,7 @@ export const MsmaPairwiseScatterChart: React.FC<{
               textAnchor="middle"
               fontSize="11.5"
               fontWeight="700"
-              fill="#334155"
+              fill="var(--text-secondary)"
               transform={`rotate(-90 16 ${padT + plotH / 2})`}
             >
               {active.sourceBName} ({unitB})
@@ -493,7 +504,7 @@ export const MsmaBlandAltmanChart: React.FC<{
     >
       {svgRef => (
         <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
-          <line x1={padL} y1={yOf(0)} x2={W - padR} y2={yOf(0)} stroke="#cbd5e1" strokeWidth={1} />
+          <line x1={padL} y1={yOf(0)} x2={W - padR} y2={yOf(0)} stroke="var(--border)" strokeWidth={1} />
           <line x1={padL} y1={yOf(twoSource.meanDifference)} x2={W - padR} y2={yOf(twoSource.meanDifference)} stroke="#2563eb" strokeWidth={2} />
           <line x1={padL} y1={yOf(twoSource.loaUpperRepeatedMeasures)} x2={W - padR} y2={yOf(twoSource.loaUpperRepeatedMeasures)} stroke="#dc2626" strokeWidth={1.8} strokeDasharray="6 4" />
           <line x1={padL} y1={yOf(twoSource.loaLowerRepeatedMeasures)} x2={W - padR} y2={yOf(twoSource.loaLowerRepeatedMeasures)} stroke="#dc2626" strokeWidth={1.8} strokeDasharray="6 4" />
@@ -511,13 +522,13 @@ export const MsmaBlandAltmanChart: React.FC<{
             const yv = yLo + fr * (yHi - yLo);
             return (
               <g key={fr}>
-                <text x={xOf(xv)} y={H - padB + 16} textAnchor="middle" fontSize="10.5" fill="#475569">{fmtAdaptive(xv)}</text>
-                <text x={padL - 8} y={yOf(yv) + 4} textAnchor="end" fontSize="10.5" fill="#475569">{fmtAdaptive(yv)}</text>
+                <text x={xOf(xv)} y={H - padB + 16} textAnchor="middle" fontSize="10.5" fill="var(--text-muted)">{fmtAdaptive(xv)}</text>
+                <text x={padL - 8} y={yOf(yv) + 4} textAnchor="end" fontSize="10.5" fill="var(--text-muted)">{fmtAdaptive(yv)}</text>
               </g>
             );
           })}
 
-          <text x={padL + plotW / 2} y={H - 8} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="#334155">
+          <text x={padL + plotW / 2} y={H - 8} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="var(--text-secondary)">
             Rerata Pasangan (X₁ + X₂)/2 ({twoSource.unit})
           </text>
           <text
@@ -526,7 +537,7 @@ export const MsmaBlandAltmanChart: React.FC<{
             textAnchor="middle"
             fontSize="11.5"
             fontWeight="700"
-            fill="#334155"
+            fill="var(--text-secondary)"
             transform={`rotate(-90 16 ${padT + plotH / 2})`}
           >
             Selisih X₁ − X₂ ({twoSource.unit})
@@ -589,14 +600,14 @@ export const MsmaTimeSeriesChart: React.FC<{
             const y = yOf(v);
             return (
               <g key={fr}>
-                <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#e2e8f0" />
-                <text x={padL - 8} y={y + 4} textAnchor="end" fontSize="10.5" fill="#475569">{fmtAdaptive(v)}</text>
+                <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="var(--border-light)" />
+                <text x={padL - 8} y={y + 4} textAnchor="end" fontSize="10.5" fill="var(--text-muted)">{fmtAdaptive(v)}</text>
               </g>
             );
           })}
 
           {pMeans.map((pm, idx) => (
-            <text key={pm.period} x={xOf(idx)} y={H - padB + 18} textAnchor="middle" fontSize="11" fontWeight="600" fill="#334155">
+            <text key={pm.period} x={xOf(idx)} y={H - padB + 18} textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--text-secondary)">
               {pm.period}
             </text>
           ))}
@@ -622,7 +633,7 @@ export const MsmaTimeSeriesChart: React.FC<{
             );
           })}
 
-          <text x={padL + plotW / 2} y={H - 6} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="#334155">
+          <text x={padL + plotW / 2} y={H - 6} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="var(--text-secondary)">
             Periode Pengamatan Panel
           </text>
         </svg>
@@ -672,8 +683,8 @@ export const MsmaDistributionBoxplotChart: React.FC<{
             const x = xOf(v);
             return (
               <g key={fr}>
-                <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="#e2e8f0" />
-                <text x={x} y={H - padB + 16} textAnchor="middle" fontSize="10.5" fill="#475569">{fmtAdaptive(v)}</text>
+                <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="var(--border-light)" />
+                <text x={x} y={H - padB + 16} textAnchor="middle" fontSize="10.5" fill="var(--text-muted)">{fmtAdaptive(v)}</text>
               </g>
             );
           })}
@@ -690,7 +701,7 @@ export const MsmaDistributionBoxplotChart: React.FC<{
 
             return (
               <g key={s.sourceId}>
-                <text x={padL - 10} y={cy + 4} textAnchor="end" fontSize="12" fontWeight="700" fill="#0f172a">
+                <text x={padL - 10} y={cy + 4} textAnchor="end" fontSize="12" fontWeight="700" fill="var(--text)">
                   {s.displayName.slice(0, 23)}
                 </text>
                 <line x1={xMin} y1={cy} x2={xMax} y2={cy} stroke="#64748b" strokeWidth={2} />
@@ -699,9 +710,9 @@ export const MsmaDistributionBoxplotChart: React.FC<{
                 <rect x={qLo} y={cy - 11} width={Math.max(4, qHi - qLo)} height={22} rx={4} fill={color} opacity={0.35} stroke={color} strokeWidth={1.6}>
                   <title>{`${s.displayName}: Min=${fmtAdaptive(s.min)}, Median=${fmtAdaptive(s.median)}, Mean=${fmtAdaptive(s.mean)}, Max=${fmtAdaptive(s.max)}, Outliers=${s.outlierCountMad}`}</title>
                 </rect>
-                <line x1={xMed} y1={cy - 11} x2={xMed} y2={cy + 11} stroke="#0f172a" strokeWidth={2.2} />
+                <line x1={xMed} y1={cy - 11} x2={xMed} y2={cy + 11} stroke="var(--text)" strokeWidth={2.2} />
                 <circle cx={xMean} cy={cy} r={4} fill="#dc2626" />
-                <text x={W - padR + 8} y={cy + 4} fontSize="10.5" fontWeight="700" fill={s.outlierCountMad > 0 ? '#b91c1c' : '#15803d'}>
+                <text x={W - padR + 8} y={cy + 4} fontSize="10.5" fontWeight="700" fill={s.outlierCountMad > 0 ? 'var(--danger)' : 'var(--success)'}>
                   Out:{s.outlierCountMad}
                 </text>
               </g>
@@ -760,10 +771,10 @@ export const MsmaCorrelationHeatmap: React.FC<{
           <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', maxWidth: '680px', height: 'auto', display: 'block' }}>
             {sources.map((s, idx) => (
               <g key={s.id}>
-                <text x={padL - 8} y={padT + idx * cell + cell / 2 + 4} textAnchor="end" fontSize="11.5" fontWeight="700" fill="#0f172a">
+                <text x={padL - 8} y={padT + idx * cell + cell / 2 + 4} textAnchor="end" fontSize="11.5" fontWeight="700" fill="var(--text)">
                   {s.displayName.slice(0, 21)}
                 </text>
-                <text x={padL + idx * cell + cell / 2} y={padT - 10} textAnchor="middle" fontSize="11" fontWeight="700" fill="#0f172a">
+                <text x={padL + idx * cell + cell / 2} y={padT - 10} textAnchor="middle" fontSize="11" fontWeight="700" fill="var(--text)">
                   S{idx + 1}
                 </text>
               </g>
@@ -794,7 +805,7 @@ export const MsmaCorrelationHeatmap: React.FC<{
                       textAnchor="middle"
                       fontSize="12"
                       fontWeight="800"
-                      fill={abs > 0.55 ? '#ffffff' : '#0f172a'}
+                      fill={abs > 0.55 ? '#ffffff' : 'var(--text)'}
                     >
                       {val.toFixed(3)}
                     </text>
@@ -837,14 +848,14 @@ export const MsmaResidualDiagnosticsChart: React.FC<{
     >
       {svgRef => (
         <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
-          <line x1={xOf(0)} y1={padT} x2={xOf(0)} y2={H - padB} stroke="#0f172a" strokeWidth={1.6} strokeDasharray="4 3" />
+          <line x1={xOf(0)} y1={padT} x2={xOf(0)} y2={H - padB} stroke="var(--text)" strokeWidth={1.6} strokeDasharray="4 3" />
           {[-1, -0.5, 0, 0.5, 1].map(fr => {
             const v = fr * maxAbs;
             const x = xOf(v);
             return (
               <g key={fr}>
-                <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="#e2e8f0" />
-                <text x={x} y={H - padB + 16} textAnchor="middle" fontSize="10.5" fill="#475569">{fmtAdaptive(v)}</text>
+                <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="var(--border-light)" />
+                <text x={x} y={H - padB + 16} textAnchor="middle" fontSize="10.5" fill="var(--text-muted)">{fmtAdaptive(v)}</text>
               </g>
             );
           })}
@@ -855,7 +866,7 @@ export const MsmaResidualDiagnosticsChart: React.FC<{
             const color = SERIES_COLORS[idx % SERIES_COLORS.length];
             return (
               <g key={s.id}>
-                <text x={padL - 10} y={cy + 4} textAnchor="end" fontSize="12" fontWeight="700" fill="#0f172a">
+                <text x={padL - 10} y={cy + 4} textAnchor="end" fontSize="12" fontWeight="700" fill="var(--text)">
                   {s.displayName.slice(0, 23)}
                 </text>
                 {list.map((r, rIdx) => {
@@ -870,7 +881,7 @@ export const MsmaResidualDiagnosticsChart: React.FC<{
             );
           })}
 
-          <text x={padL + plotW / 2} y={H - 6} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="#334155">
+          <text x={padL + plotW / 2} y={H - 6} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="var(--text-secondary)">
             Deviasi Residual Terkalibrasi terhadap Sinyal Konsensus
           </text>
         </svg>
@@ -920,8 +931,8 @@ export const MsmaRankingStabilityChart: React.FC<{
             const y = yOfRank(rk);
             return (
               <g key={rk}>
-                <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#cbd5e1" strokeDasharray="3 3" />
-                <text x={padL - 10} y={y + 4} textAnchor="end" fontSize="11.5" fontWeight="700" fill="#334155">
+                <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="var(--border)" strokeDasharray="3 3" />
+                <text x={padL - 10} y={y + 4} textAnchor="end" fontSize="11.5" fontWeight="700" fill="var(--text-secondary)">
                   Rank #{rk}
                 </text>
               </g>
@@ -932,8 +943,8 @@ export const MsmaRankingStabilityChart: React.FC<{
             const x = xOf(idx);
             return (
               <g key={sc.scenarioId}>
-                <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="#e2e8f0" />
-                <text x={x} y={H - padB + 18} textAnchor="middle" fontSize="10" fontWeight="700" fill="#334155">
+                <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="var(--border-light)" />
+                <text x={x} y={H - padB + 18} textAnchor="middle" fontSize="10" fontWeight="700" fill="var(--text-secondary)">
                   S{idx + 1}
                 </text>
               </g>
@@ -969,7 +980,7 @@ export const MsmaRankingStabilityChart: React.FC<{
             );
           })}
 
-          <text x={padL + plotW / 2} y={H - 8} textAnchor="middle" fontSize="11" fill="#475569">
+          <text x={padL + plotW / 2} y={H - 8} textAnchor="middle" fontSize="11" fill="var(--text-muted)">
             Indeks Skenario Sensitivitas (S1 = Full Sample ... S{validScenarios.length})
           </text>
         </svg>
@@ -1022,8 +1033,8 @@ export const MsmaSensitivityComparisonChart: React.FC<{
             const x = xOf(v);
             return (
               <g key={fr}>
-                <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="#e2e8f0" />
-                <text x={x} y={H - padB + 16} textAnchor="middle" fontSize="10.5" fill="#475569">{fmtAdaptive(v)}</text>
+                <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="var(--border-light)" />
+                <text x={x} y={H - padB + 16} textAnchor="middle" fontSize="10.5" fill="var(--text-muted)">{fmtAdaptive(v)}</text>
               </g>
             );
           })}
@@ -1032,8 +1043,8 @@ export const MsmaSensitivityComparisonChart: React.FC<{
             const cy = padT + 18 + idx * rowH;
             return (
               <g key={sc.scenarioId}>
-                <line x1={padL} y1={cy} x2={W - padR} y2={cy} stroke="#cbd5e1" strokeDasharray="2 2" />
-                <text x={padL - 10} y={cy + 4} textAnchor="end" fontSize="11" fontWeight="600" fill="#1e293b">
+                <line x1={padL} y1={cy} x2={W - padR} y2={cy} stroke="var(--border)" strokeDasharray="2 2" />
+                <text x={padL - 10} y={cy + 4} textAnchor="end" fontSize="11" fontWeight="600" fill="var(--text)">
                   {sc.scenarioLabel.slice(0, 34)}
                 </text>
                 {sources.map((s, sIdx) => {
@@ -1086,7 +1097,7 @@ export const MsmaMissingnessHeatmap: React.FC<{
       {svgRef => (
         <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', maxWidth: '680px', height: 'auto', display: 'block' }}>
           {periods.map((p, pIdx) => (
-            <text key={p} x={padL + pIdx * cellW + cellW / 2} y={padT - 10} textAnchor="middle" fontSize="10.5" fontWeight="700" fill="#334155">
+            <text key={p} x={padL + pIdx * cellW + cellW / 2} y={padT - 10} textAnchor="middle" fontSize="10.5" fontWeight="700" fill="var(--text-secondary)">
               {p}
             </text>
           ))}
@@ -1094,7 +1105,7 @@ export const MsmaMissingnessHeatmap: React.FC<{
             const y = padT + eIdx * (cellH + 3);
             return (
               <g key={ent}>
-                <text x={padL - 8} y={y + 13} textAnchor="end" fontSize="10.5" fill="#1e293b">
+                <text x={padL - 8} y={y + 13} textAnchor="end" fontSize="10.5" fill="var(--text)">
                   {ent.slice(0, 18)}
                 </text>
                 {periods.map((p, pIdx) => {

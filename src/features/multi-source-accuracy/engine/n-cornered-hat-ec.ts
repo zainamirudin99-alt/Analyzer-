@@ -293,6 +293,7 @@ function solveMultiSourceCore(
 
   const ecGeo = Math.exp(mean(ecBetasRef1.map(b => Math.log(Math.abs(b)))));
   const ecBetasSym = ecBetasRef1.map(b => b / ecGeo);
+  const ecAlphasRef1 = cols.map((_, k) => (k === 0 ? 0 : means[k] - ecBetasRef1[k] * means[0]));
   const CzEc: number[][] = Array.from({ length: J }, (_, i) =>
     Array.from({ length: J }, (__, j) => C[i][j] / (ecBetasSym[i] * ecBetasSym[j]))
   );
@@ -373,7 +374,7 @@ function solveMultiSourceCore(
     reason: null,
     betasRef1: corSet.size > 0 ? ecBetasRef1 : betasRef1,
     betasSymmetric: corSet.size > 0 ? ecBetasSym : betasSymmetric,
-    alphasRef1,
+    alphasRef1: corSet.size > 0 ? ecAlphasRef1 : alphasRef1,
     latentVarianceSym: corSet.size > 0 ? latentVarEc : latentVarNch,
     nchCalibratedVars,
     nchRawVars,
@@ -443,6 +444,9 @@ export function runMultiSourceCollocationEngine(
   const bootVarsSel: number[][] = Array.from({ length: J }, () => []);
   const bootSdsSel: number[][] = Array.from({ length: J }, () => []);
   const bootBetas: number[][] = Array.from({ length: J }, () => []);
+  const bootVarsFallback: number[][] = Array.from({ length: J }, () => []);
+  const bootSdsFallback: number[][] = Array.from({ length: J }, () => []);
+  const bootBetasFallback: number[][] = Array.from({ length: J }, () => []);
   const bootCovPairs: Map<string, number[]> = new Map();
   const rank1Counts = Array.from({ length: J }, () => 0);
   const rankSums = Array.from({ length: J }, () => 0);
@@ -472,15 +476,25 @@ export function runMultiSourceCollocationEngine(
         selectedEstimator === 'EXTENDED_COLLOCATION'
           ? bCore.ecHeywoodFlags.some(Boolean)
           : bCore.nchHeywoodFlags.some(Boolean);
-      if (hasDrawHeywood) heywoodBoot++;
 
-      validBoot++;
       const chosenVec =
         selectedEstimator === 'EXTENDED_COLLOCATION'
           ? bCore.ecCalibratedVars
           : bCore.nchCalibratedVars;
-
       const totals = chosenVec.map((v, k) => v + (propagatedConvVars[sources[k].id] ?? 0));
+
+      // Jangan menghitung ganda satu replikasi sebagai converged DAN Heywood sekaligus (validBoot + heywoodBoot <= B)
+      if (hasDrawHeywood) {
+        heywoodBoot++;
+        for (let k = 0; k < J; k++) {
+          bootVarsFallback[k].push(totals[k]);
+          bootSdsFallback[k].push(Math.sqrt(Math.max(0, totals[k])));
+          bootBetasFallback[k].push(bCore.betasRef1[k]);
+        }
+        continue;
+      }
+
+      validBoot++;
       for (let k = 0; k < J; k++) {
         bootVarsSel[k].push(totals[k]);
         bootSdsSel[k].push(Math.sqrt(Math.max(0, totals[k])));
@@ -502,13 +516,19 @@ export function runMultiSourceCollocationEngine(
     }
   }
 
+  // Jika clean draws < 5 tetapi terdapat PSD-projected fallback draws, gunakan untuk CI interval tanpa mengubah validBoot
+  const effBootVars = validBoot >= 5 ? bootVarsSel : bootVarsFallback;
+  const effBootSds = validBoot >= 5 ? bootSdsSel : bootSdsFallback;
+  const effBootBetas = validBoot >= 5 ? bootBetas : bootBetasFallback;
+
   const getCi = (arr: number[], fallback: number): [number, number] => {
     if (arr.length < 5) return [fallback, fallback];
     const sorted = [...arr].sort((a, b) => a - b);
     return [quantileSorted(sorted, 0.025), quantileSorted(sorted, 0.975)];
   };
 
-  const refMeanAbs = Math.max(1e-9, Math.abs(mean(cols[0])));
+  const geoBetaScale = Math.max(1e-9, Math.abs(core.betasRef1[0] / (core.betasSymmetric[0] || 1)));
+  const refMeanAbs = Math.max(1e-9, Math.abs(mean(cols[0])) / geoBetaScale);
 
   const buildEstimates = (
     calVars: number[],
@@ -516,7 +536,9 @@ export function runMultiSourceCollocationEngine(
     heywoodFlags: boolean[],
     useBootstrapStats: boolean
   ): MsmaSourceAccuracyEstimate[] => {
-    const totals = calVars.map((v, k) => v + (propagatedConvVars[sources[k].id] ?? 0));
+    // Rescale conversion variance from sources[0] scale to symmetric calibrated scale (1 / geoBeta^2)
+    const scaledConvVars = sources.map(s => (propagatedConvVars[s.id] ?? 0) / (geoBetaScale * geoBetaScale));
+    const totals = calVars.map((v, k) => v + scaledConvVars[k]);
     const rankAllowed = core.identifiable && nCompleteCases >= 12;
     const rkMap = new Map<number, number>();
     if (rankAllowed) {
@@ -526,7 +548,7 @@ export function runMultiSourceCollocationEngine(
     }
 
     return sources.map((src, k) => {
-      const convVar = propagatedConvVars[src.id] ?? 0;
+      const convVar = scaledConvVars[k];
       const totVar = totals[k];
       const sd = Math.sqrt(Math.max(0, totVar));
       const sigVar = core.latentVarianceSym;
@@ -539,15 +561,15 @@ export function runMultiSourceCollocationEngine(
         unit: src.unit,
         calibrationInterceptAlpha: core.alphasRef1[k],
         calibrationSlopeBeta: core.betasRef1[k],
-        calibrationSlopeCi95: useBootstrapStats ? getCi(bootBetas[k], core.betasRef1[k]) : [core.betasRef1[k], core.betasRef1[k]],
+        calibrationSlopeCi95: useBootstrapStats ? getCi(effBootBetas[k], core.betasRef1[k]) : [core.betasRef1[k], core.betasRef1[k]],
         rawErrorVariance: rawVars[k],
         calibratedErrorVariance: calVars[k],
         propagatedConversionVariance: convVar,
         totalComparableErrorVariance: totVar,
-        errorVarianceCi95: useBootstrapStats ? getCi(bootVarsSel[k], totVar) : [totVar, totVar],
+        errorVarianceCi95: useBootstrapStats ? getCi(effBootVars[k], totVar) : [totVar, totVar],
         errorStandardDeviation: sd,
-        errorSdBootstrapSe: useBootstrapStats && bootSdsSel[k].length >= 5 ? sampleSd(bootSdsSel[k]) : 0,
-        errorSdCi95: useBootstrapStats ? getCi(bootSdsSel[k], sd) : [sd, sd],
+        errorSdBootstrapSe: useBootstrapStats && effBootSds[k].length >= 5 ? sampleSd(effBootSds[k]) : 0,
+        errorSdCi95: useBootstrapStats ? getCi(effBootSds[k], sd) : [sd, sd],
         relativeErrorPct: (sd / refMeanAbs) * 100,
         etcCorrelationR2: Math.max(0, Math.min(1, r2)),
         snrDb,
@@ -645,6 +667,18 @@ export function runMultiSourceCollocationEngine(
     statisticalTieNote
   };
 
+  // Periksa PSD pada matriks kovarians galat estimasi Sigma_eps (bukan sekadar matriks kovarians data mentah!)
+  const errCovMat: number[][] = Array.from({ length: J }, (_, i) =>
+    Array.from({ length: J }, (__, j) => (i === j ? activeVars[i] : 0))
+  );
+  if (selectedEstimator === 'EXTENDED_COLLOCATION') {
+    for (const cp of core.detectedErrorCovariances) {
+      errCovMat[cp.i][cp.j] = cp.covCalibrated;
+      errCovMat[cp.j][cp.i] = cp.covCalibrated;
+    }
+  }
+  const errCovEig = jacobiSymmetricEigen(errCovMat);
+
   return {
     result: {
       selectedEstimator,
@@ -656,7 +690,7 @@ export function runMultiSourceCollocationEngine(
       covarianceDegreesOfFreedom: covDof,
       estimatedParametersCount,
       overidentificationDf,
-      isPositiveSemidefinite: eig.minEigenvalue >= -1e-8,
+      isPositiveSemidefinite: eig.minEigenvalue >= -1e-8 && errCovEig.minEigenvalue >= -1e-8,
       minEigenvalueRawCov: eig.minEigenvalue,
       matrixConditionNumber: eig.conditionNumber,
       modelFitRmseCov: selectedEstimator === 'EXTENDED_COLLOCATION' ? core.ecFitRmse : core.nchFitRmse,

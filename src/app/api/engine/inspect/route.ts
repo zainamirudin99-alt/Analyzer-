@@ -1,23 +1,38 @@
 import { NextRequest, NextResponse } from 'next/server';
 import * as XLSX from 'xlsx';
 import { inspectColumn } from '../../../../lib/regression-validator';
-import { sanitizeCellValue } from '../../../../lib/file-signature';
+import { sanitizeCellValue, validateFileSignature } from '../../../../lib/file-signature';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { fileBase64, format = 'xlsx' } = body;
+    const { fileBase64 } = body;
 
-    if (!fileBase64) {
+    if (!fileBase64 || typeof fileBase64 !== 'string') {
       return NextResponse.json(
         { success: false, error: 'Parameter fileBase64 wajib disertakan.' },
         { status: 400 }
       );
     }
 
+    if (fileBase64.length > 14_000_000) {
+      return NextResponse.json(
+        { success: false, error: 'Ukuran file melebihi batas maksimal 10 MB.' },
+        { status: 413 }
+      );
+    }
+
     const buffer = Buffer.from(fileBase64, 'base64');
+    const sigCheck = validateFileSignature(buffer);
+    if (!sigCheck.isValid || !['xlsx', 'xls', 'csv'].includes(sigCheck.format || '')) {
+      return NextResponse.json(
+        { success: false, error: sigCheck.error || 'Endpoint inspect hanya mendukung file .xlsx, .xls, atau .csv yang valid.' },
+        { status: 400 }
+      );
+    }
     const workbook = XLSX.read(buffer, { type: 'buffer' });
     const sheetNames = workbook.SheetNames;
 

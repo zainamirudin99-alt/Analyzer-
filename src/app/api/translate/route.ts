@@ -43,16 +43,15 @@ async function translateSingleText(text: string, targetLang: 'id' | 'en'): Promi
   }
 
   const sourceLang = targetLang === 'en' ? 'id' : 'en';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
   try {
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sourceLang}&tl=${targetLang}&dt=t&q=${encodeURIComponent(trimmed)}`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
     const res = await fetch(url, {
       method: 'GET',
       signal: controller.signal,
       headers: { 'User-Agent': 'Mozilla/5.0' }
     });
-    clearTimeout(timer);
 
     if (res.ok) {
       const data = await res.json();
@@ -67,23 +66,38 @@ async function translateSingleText(text: string, targetLang: 'id' | 'en'): Promi
     }
   } catch {
     // Fallback ke kamus kata per kata jika jaringan terblokir
+  } finally {
+    clearTimeout(timer);
   }
 
   return trimmed;
 }
 
+export const maxDuration = 20;
+const MAX_TRANSLATE_ITEMS = 50;
+const MAX_TRANSLATE_CHARS = 2000;
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const texts: string[] = Array.isArray(body?.texts) ? body.texts : [];
+    const rawTexts: unknown[] = Array.isArray(body?.texts) ? body.texts : [];
     const targetLang: 'id' | 'en' = body?.targetLang === 'en' ? 'en' : 'id';
 
-    if (texts.length === 0) {
+    if (rawTexts.length === 0) {
       return NextResponse.json({ translations: [] });
     }
 
+    if (rawTexts.length > MAX_TRANSLATE_ITEMS) {
+      return NextResponse.json(
+        { error: `Maksimal ${MAX_TRANSLATE_ITEMS} teks per permintaan terjemahan.`, translations: [] },
+        { status: 400 }
+      );
+    }
+
+    const texts = rawTexts.map(item => String(item || '').slice(0, MAX_TRANSLATE_CHARS));
+
     const translations = await Promise.all(
-      texts.map(item => translateSingleText(String(item || ''), targetLang))
+      texts.map(item => translateSingleText(item, targetLang))
     );
 
     return NextResponse.json({ translations });

@@ -119,7 +119,7 @@ describe('Fase P2: Cek & Pembersihan Data serta Log Transformasi Kode Stata', ()
       const content = fs.readFileSync(panelTabPath, 'utf8');
 
       expect(content).toContain('handleCopyStataLog');
-      expect(content).toContain('Salin Kode Stata');
+      expect(content).toMatch(/Salin (Kode|Script) Stata/);
     });
   });
 });

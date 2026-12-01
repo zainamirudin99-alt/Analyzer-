@@ -71,10 +71,10 @@ export function buildOption3AutoDecisions(params: {
   let autoSe: AdvStandardErrorMethod = 'CLUSTER_ENTITY';
   if (G < 4 && T < 4) {
     autoSe = 'ROBUST_HC3';
-  } else if (T >= 6 && G >= 5) {
-    autoSe = 'DRISCOLL_KRAAY_HAC';
   } else if (G >= 12 && T >= 10) {
     autoSe = 'TWO_WAY_ENTITY_TIME';
+  } else if (T >= 6 && G >= 5) {
+    autoSe = 'DRISCOLL_KRAAY_HAC';
   }
 
   // 7. Bootstrap Method (Roodman et al., 2019: Webb 6-point when G < 12 avoids discrete Rademacher coarseness!)

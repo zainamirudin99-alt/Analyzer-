@@ -1,24 +1,53 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import { Header } from '@/components/Header';
 import { NavigationDrawer } from '@/components/NavigationDrawer';
 import { UploadTab } from '@/components/UploadTab';
-import { ResultsTab } from '@/components/ResultsTab';
-import { GuideTab } from '@/components/GuideTab';
-import { SettingsTab } from '@/components/SettingsTab';
-import { RegressionTab } from '@/components/RegressionTab';
-import { PanelTabHub } from '@/components/PanelTabHub';
 import { AuthGate } from '@/components/AuthGate';
 import { useSupabaseKeepalive } from '@/hooks/useSupabaseKeepalive';
+
+const TabLoadingFallback = () => (
+  <div className="card" style={{ padding: '24px', color: 'var(--text-secondary)', fontSize: '13.5px' }}>
+    Memuat modul...
+  </div>
+);
+
+const ResultsTab = dynamic(
+  () => import('@/components/ResultsTab').then(m => m.ResultsTab),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const GuideTab = dynamic(
+  () => import('@/components/GuideTab').then(m => m.GuideTab),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const SettingsTab = dynamic(
+  () => import('@/components/SettingsTab').then(m => m.SettingsTab),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const RegressionTab = dynamic(
+  () => import('@/components/RegressionTab').then(m => m.RegressionTab),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const PanelTabHub = dynamic(
+  () => import('@/components/PanelTabHub').then(m => m.PanelTabHub),
+  { ssr: false, loading: TabLoadingFallback }
+);
 
 export default function HomePage() {
   useSupabaseKeepalive();
   const [activeTab, setActiveTab] = useState<'upload' | 'results' | 'guide' | 'settings' | 'regression' | 'panel'>('upload');
+  const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ upload: true });
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const toggleButtonRef = useRef<HTMLButtonElement>(null);
   const [supabaseStatus, setSupabaseStatus] = useState({ configured: false, connected: false });
   const [refreshResultsCount, setRefreshResultsCount] = useState(0);
+
+  const selectTab = (tab: 'upload' | 'results' | 'guide' | 'settings' | 'regression' | 'panel') => {
+    setActiveTab(tab);
+    setVisitedTabs(prev => (prev[tab] ? prev : { ...prev, [tab]: true }));
+  };
 
   const checkConnection = async () => {
     try {
@@ -71,7 +100,7 @@ export default function HomePage() {
           <Header
             supabaseStatus={supabaseStatus}
             activeTab={activeTab}
-            onTabChange={(tab: string) => setActiveTab(tab as any)}
+            onTabChange={(tab: string) => selectTab(tab as any)}
             isDrawerOpen={isDrawerOpen}
             onToggleDrawer={() => setIsDrawerOpen(prev => !prev)}
             toggleButtonRef={toggleButtonRef}
@@ -83,36 +112,46 @@ export default function HomePage() {
             isOpen={isDrawerOpen}
             onClose={() => setIsDrawerOpen(false)}
             activeTab={activeTab}
-            onSelectTab={(tab: string) => setActiveTab(tab as any)}
+            onSelectTab={(tab: string) => selectTab(tab as any)}
             toggleButtonRef={toggleButtonRef}
           />
 
           <main className="main-container">
-            {activeTab === 'upload' && (
+            <div style={{ display: activeTab === 'upload' ? 'block' : 'none' }}>
               <UploadTab
                 onSuccessAnalysis={handleSuccessfulAnalysis}
-                onNavigateToResults={() => setActiveTab('results')}
+                onNavigateToResults={() => selectTab('results')}
               />
+            </div>
+
+            {visitedTabs.results && (
+              <div style={{ display: activeTab === 'results' ? 'block' : 'none' }}>
+                <ResultsTab refreshTrigger={refreshResultsCount} />
+              </div>
             )}
 
-            {activeTab === 'results' && (
-              <ResultsTab refreshTrigger={refreshResultsCount} />
+            {visitedTabs.guide && (
+              <div style={{ display: activeTab === 'guide' ? 'block' : 'none' }}>
+                <GuideTab />
+              </div>
             )}
 
-            {activeTab === 'guide' && (
-              <GuideTab />
+            {visitedTabs.settings && (
+              <div style={{ display: activeTab === 'settings' ? 'block' : 'none' }}>
+                <SettingsTab />
+              </div>
             )}
 
-            {activeTab === 'settings' && (
-              <SettingsTab />
+            {visitedTabs.regression && (
+              <div style={{ display: activeTab === 'regression' ? 'block' : 'none' }}>
+                <RegressionTab />
+              </div>
             )}
 
-            {activeTab === 'regression' && (
-              <RegressionTab />
-            )}
-
-            {activeTab === 'panel' && (
-              <PanelTabHub />
+            {visitedTabs.panel && (
+              <div style={{ display: activeTab === 'panel' ? 'block' : 'none' }}>
+                <PanelTabHub />
+              </div>
             )}
           </main>
         </div>

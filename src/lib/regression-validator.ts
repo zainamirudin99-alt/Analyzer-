@@ -132,8 +132,8 @@ export function validateRegressionConfig(
 
   const nInitial = rows.length;
 
-  // 1. Validasi Invarian I3: Alpha di antara 0 dan 1
-  if (typeof alpha !== 'number' || alpha <= 0 || alpha >= 1) {
+  // 1. Validasi Invarian I3: Alpha di antara 0 dan 1 (dan harus finite, bukan NaN)
+  if (typeof alpha !== 'number' || !Number.isFinite(alpha) || alpha <= 0 || alpha >= 1) {
     errors.push(`Tingkat signifikansi (alpha) harus di antara 0 dan 1 (eksklusif), diberikan: ${alpha}`);
   }
 
@@ -194,6 +194,8 @@ export function validateRegressionConfig(
     errors.push(`Kolom Y ('${yCol}') bertipe biner (0/1). OLS mengasumsikan Y kontinu; gunakan Regresi Logistik.`);
   } else if (yInfo.type !== 'numeric') {
     errors.push(`Kolom Y ('${yCol}') bertipe non-numerik (${yInfo.type}). OLS mensyaratkan Y bertipe numerik kontinu.`);
+  } else if (yInfo.uniqueCount <= 1) {
+    errors.push(`Kolom Y ('${yCol}') bernilai konstan (varians = 0). Estimasi OLS memerlukan variasi pada variabel dependen Y.`);
   }
 
   // 6. Pembersihan Missing Data & Estimasi nUsed

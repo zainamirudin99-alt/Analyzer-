@@ -147,6 +147,7 @@ export interface OLSFitResult {
     kurtosis: number;
   };
   ciLevelUsed?: number;
+  rawResiduals?: number[];
   plots: PlotDataPoints;
   scores: {
     s3Consistency: number; // Persentase 0-100%
@@ -1194,38 +1195,82 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
   const Y = cleanRows.map(r => Number(r[yCol]));
   const Xraw = cleanRows.map(r => activeXCols.map(c => Number(r[c])));
 
-  // Construct design matrix X with constant column 1 as first column
-  const Xmat: number[][] = Xraw.map(row => [1.0, ...row]);
+  // Check optional WLS weights (__wlsWeight) or GLS AR(1) intercept scaling (__glsInterceptScale)
+  const hasWlsWeights = cleanRows.every(
+    r => typeof r.__wlsWeight === 'number' && Number.isFinite(r.__wlsWeight) && r.__wlsWeight > 0
+  );
+  const hasGlsIntercept = !hasWlsWeights && cleanRows.every(
+    r => typeof r.__glsInterceptScale === 'number' && Number.isFinite(r.__glsInterceptScale) && r.__glsInterceptScale > 0
+  );
 
-  // 4. Primary OLS Estimation via Householder QR Decomposition (numerically stable)
-  const qrResult = solveQRHouseholder(Xmat, Y);
+  let wNorm: number[] | null = null;
+  let sqrtW: number[] | null = null;
+  if (hasWlsWeights) {
+    const rawW = cleanRows.map(r => Number(r.__wlsWeight));
+    const meanW = rawW.reduce((a, b) => a + b, 0) / n;
+    wNorm = rawW.map(w => (meanW > 0 ? w / meanW : 1));
+    sqrtW = wNorm.map(w => Math.sqrt(w));
+  }
+
+  // Construct design matrix X (weighted by sqrt(w_i) if WLS, or GLS intercept scale if AR(1))
+  const Xmat: number[][] = Xraw.map((row, i) => {
+    if (sqrtW) {
+      const s = sqrtW[i];
+      return [s, ...row.map(v => v * s)];
+    }
+    const c0 = hasGlsIntercept ? Number(cleanRows[i].__glsInterceptScale) : 1.0;
+    return [c0, ...row];
+  });
+  const Ywork: number[] = sqrtW ? Y.map((yv, i) => yv * sqrtW![i]) : Y;
+
+  // 4. Primary OLS/WLS Estimation via Householder QR Decomposition (numerically stable)
+  const qrResult = solveQRHouseholder(Xmat, Ywork);
   const Bvec = qrResult.beta;
   const invXTX = qrResult.invXTX;
 
   // 5. Independent Verification Engine (One-Sided Jacobi SVD)
-  const B_svd = solveLstsqSVD(Xmat, Y);
+  const B_svd = solveLstsqSVD(Xmat, Ywork);
 
-  // Predicted and Residuals
+  // Predicted (original scale for WLS) and Residuals (weighted homoskedastic residuals for WLS)
   const Yhat: number[] = new Array(n).fill(0);
   const e: number[] = new Array(n).fill(0);
   for (let i = 0; i < n; i++) {
-    let pred = 0;
-    for (let j = 0; j <= k; j++) {
-      pred += Xmat[i][j] * Bvec[j];
+    if (sqrtW) {
+      let predOrig = Bvec[0];
+      for (let j = 1; j <= k; j++) {
+        predOrig += Xraw[i][j - 1] * Bvec[j];
+      }
+      Yhat[i] = predOrig;
+      e[i] = sqrtW[i] * (Y[i] - predOrig);
+    } else {
+      let pred = 0;
+      for (let j = 0; j <= k; j++) {
+        pred += Xmat[i][j] * Bvec[j];
+      }
+      Yhat[i] = pred;
+      e[i] = Y[i] - pred;
     }
-    Yhat[i] = pred;
-    e[i] = Y[i] - pred;
   }
 
-  // Sum of Squares
-  const meanY = Y.reduce((a, b) => a + b, 0) / n;
+  // Sum of Squares (weighted if WLS, exact unweighted for OLS)
+  const meanY = wNorm
+    ? Y.reduce((acc, yv, i) => acc + wNorm![i] * yv, 0) / n
+    : Y.reduce((a, b) => a + b, 0) / n;
   let sst = 0;
   let ssr = 0;
   let sse = 0;
   for (let i = 0; i < n; i++) {
-    sst += (Y[i] - meanY) * (Y[i] - meanY);
-    ssr += (Yhat[i] - meanY) * (Yhat[i] - meanY);
-    sse += e[i] * e[i];
+    if (wNorm) {
+      sst += wNorm[i] * (Y[i] - meanY) * (Y[i] - meanY);
+      sse += e[i] * e[i];
+    } else {
+      sst += (Y[i] - meanY) * (Y[i] - meanY);
+      ssr += (Yhat[i] - meanY) * (Yhat[i] - meanY);
+      sse += e[i] * e[i];
+    }
+  }
+  if (wNorm) {
+    ssr = Math.max(0, sst - sse);
   }
 
   const dfReg = k;
@@ -1234,12 +1279,12 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
 
   const msr = ssr / dfReg;
   const mse = sse / dfRes;
-  const fStat = mse === 0 ? 0 : msr / mse;
-  const fSig = fPValue(fStat, dfReg, dfRes);
+  const fStat = mse === 0 ? (ssr > 0 ? 1e9 : 0) : msr / mse;
+  const fSig = mse === 0 ? (ssr > 0 ? 0 : 1) : fPValue(fStat, dfReg, dfRes);
 
-  const rSquared = sst === 0 ? 0 : ssr / sst;
+  const rSquared = sst === 0 ? 0 : Math.max(0, Math.min(1, ssr / sst));
   const r = Math.sqrt(Math.max(0, Math.min(1, rSquared)));
-  const adjRSquared = 1 - (sse / dfRes) / (sst / dfTotal);
+  const adjRSquared = sst === 0 ? 0 : 1 - (sse / dfRes) / (sst / dfTotal);
   const stdErrorEst = Math.sqrt(mse);
 
   // Durbin-Watson statistic
@@ -1250,16 +1295,17 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
   }
   const durbinWatson = sse === 0 ? 2 : dwNumerator / sse;
 
-  // Standard Errors, t, p, CI, Beta, and Correlations
-  const sY = sampleStdDev(Y, meanY);
+  // Standard Errors, t, p, CI, Beta, and Correlations (unweighted Y mean/SD for SPSS descriptiveStatistics)
+  const meanYOrig = Y.reduce((a, b) => a + b, 0) / n;
+  const sY = sampleStdDev(Y, meanYOrig);
   const coefCov = invXTX.map(row => row.map(v => v * mse));
 
-  // Descriptive Statistics Table (SPSS format)
+  // Descriptive Statistics Table (SPSS format — always original unweighted scale across Y & X)
   const descriptiveStatistics: SPSSDescriptiveStatRow[] = [
     {
       variable: yCol,
       n,
-      mean: Math.round(meanY * 1000) / 1000,
+      mean: Math.round(meanYOrig * 1000) / 1000,
       stdDev: Math.round(sY * 1000) / 1000,
       min: Math.round(Math.min(...Y) * 1000) / 1000,
       max: Math.round(Math.max(...Y) * 1000) / 1000
@@ -1445,8 +1491,9 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
 
     const denom = Math.sqrt(Math.max(1e-6, 1 - h));
     const rStud = (stdErrorEst * denom) === 0 ? 0 : e[i] / (stdErrorEst * denom);
-    const tDel = rStud * Math.sqrt(Math.max(0.1, (n - k - 2) / (n - k - 1 - rStud * rStud)));
-    studDelResid[i] = isNaN(tDel) ? rStud : tDel;
+    const delDenom = Math.max(1e-6, n - k - 1 - rStud * rStud);
+    const tDel = n - k - 2 > 0 ? rStud * Math.sqrt((n - k - 2) / delDenom) : rStud;
+    studDelResid[i] = Number.isFinite(tDel) ? tDel : rStud;
 
     // Cook's D
     cooksD[i] = (p * mse) === 0 ? 0 : (e[i] * e[i] / (p * mse)) * (h / Math.pow(Math.max(1e-4, 1 - h), 2));
@@ -1497,16 +1544,20 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
   const assumptions: AssumptionTestResult[] = [];
 
   // A. Normalitas Residu (Exact Shapiro-Wilk, Lilliefors K-S, Jarque-Bera, Anderson-Darling)
+  const meanE = e.reduce((a, b) => a + b, 0) / n;
+  let m2 = 0;
   let m3 = 0;
   let m4 = 0;
   for (let i = 0; i < n; i++) {
-    const d = e[i];
+    const d = e[i] - meanE;
+    m2 += d * d;
     m3 += d * d * d;
     m4 += d * d * d * d;
   }
-  const sResid = sampleStdDev(e);
-  const skewness = sResid === 0 ? 0 : (m3 / n) / Math.pow(sResid, 3);
-  const kurtosis = sResid === 0 ? 0 : (m4 / n) / Math.pow(sResid, 4) - 3; // Excess kurtosis
+  // Jarque-Bera menggunakan momen MLE pembagi n (sesuai statsmodels / EViews / Stata)
+  const sResidPop = Math.sqrt(m2 / n);
+  const skewness = sResidPop === 0 ? 0 : (m3 / n) / Math.pow(sResidPop, 3);
+  const kurtosis = sResidPop === 0 ? 0 : (m4 / n) / Math.pow(sResidPop, 4) - 3; // Excess kurtosis
 
   const swRes = computeShapiroWilk(e);
   const ksRes = computeLillieforsKS(e);
@@ -1571,24 +1622,28 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
     });
   }
 
-  // B. Linearitas (Exact Ramsey RESET Auxiliary OLS F-Test)
+  // B. Linearitas (Exact Ramsey RESET Auxiliary OLS/WLS F-Test on Ywork)
   let resetF = 0;
   let resetP = 1.0;
   const dfReset2 = Math.max(1, dfRes - 2);
   if (sse > 1e-12 && sYhat > 1e-12 && dfRes > 2) {
     try {
       const zHat = Yhat.map(y => (y - meanY) / sYhat);
-      const Xreset = Xmat.map((row, i) => [...row, zHat[i] * zHat[i], zHat[i] * zHat[i] * zHat[i]]);
+      const Xreset = Xmat.map((row, i) => {
+        const wScale = sqrtW ? sqrtW[i] : 1.0;
+        const z2 = zHat[i] * zHat[i];
+        return [...row, wScale * z2, wScale * z2 * zHat[i]];
+      });
       const XresetT = matTranspose(Xreset);
       const invXreset = matInverse(matMul(XresetT, Xreset));
-      const bReset = matMul(invXreset, matMul(XresetT, Y.map(y => [y]))).map(v => v[0]);
+      const bReset = matMul(invXreset, matMul(XresetT, Ywork.map(y => [y]))).map(v => v[0]);
       let sseU = 0;
       for (let i = 0; i < n; i++) {
         let predU = 0;
         for (let j = 0; j < Xreset[i].length; j++) {
           predU += Xreset[i][j] * bReset[j];
         }
-        const diffU = Y[i] - predU;
+        const diffU = Ywork[i] - predU;
         sseU += diffU * diffU;
       }
       const numF = Math.max(0, (sse - sseU) / 2);
@@ -1613,8 +1668,7 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
       : `Nilai Sig. (${resetP.toFixed(3)}) <= alpha (${alpha}), terindikasi adanya non-linearitas atau missing polynomial term.`
   });
 
-  // C. Homoskedastisitas (Breusch-Pagan versi Koenker)
-  // Regresikan e_i^2 pada X
+  // C. Homoskedastisitas (Breusch-Pagan versi Koenker — selalu dengan intersep eksplisit [1, X_raw])
   const eSq = e.map(ei => ei * ei);
   const meanESq = eSq.reduce((a, b) => a + b, 0) / n;
   let bpSST = 0;
@@ -1623,11 +1677,12 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
   }
   let bpSSR = 0;
   try {
-    const { beta: b_bp } = solveQRHouseholder(Xmat, eSq);
+    const Xbp = Xraw.map(row => [1.0, ...row]);
+    const { beta: b_bp } = solveQRHouseholder(Xbp, eSq);
     for (let i = 0; i < n; i++) {
       let predESq = 0;
       for (let j = 0; j <= k; j++) {
-        predESq += Xmat[i][j] * b_bp[j];
+        predESq += Xbp[i][j] * b_bp[j];
       }
       bpSSR += (predESq - meanESq) * (predESq - meanESq);
     }
@@ -1675,11 +1730,19 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
     });
   }
 
-  // E. Outlier & Titik Berpengaruh (Cook's D & Leverage)
+  // E. Outlier & Titik Berpengaruh (Cook's D & Leverage — deduplikasi indeks agar tidak dihitung ganda)
   const cookThreshold = 4 / n;
-  const outlierCases = cooksD.filter(d => d > 1.0 || d > cookThreshold).length;
-  const hasExtremeResid = casewiseDiagnostics.length > 0;
-  const isOutlierViolated = outlierCases > 0 || hasExtremeResid;
+  const uniqueOutlierIdx = new Set<number>();
+  for (let i = 0; i < n; i++) {
+    if (cooksD[i] > 1.0 || cooksD[i] > cookThreshold) {
+      uniqueOutlierIdx.add(i);
+    }
+  }
+  for (const cw of casewiseDiagnostics) {
+    uniqueOutlierIdx.add(cw.caseNumber - 1);
+  }
+  const uniqueOutlierCount = uniqueOutlierIdx.size;
+  const isOutlierViolated = uniqueOutlierCount > 0;
 
   assumptions.push({
     name: "Titik Berpengaruh & Outlier (Cook's Distance)",
@@ -1688,7 +1751,7 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
     status: !isOutlierViolated ? 'lulus' : 'gagal',
     reason: !isOutlierViolated
       ? `Tidak ditemukan observasi yang melampaui batas pengaruh Cook's Distance (${cookThreshold.toFixed(3)}) atau residu ekstrem.`
-      : `Ditemukan ${outlierCases + casewiseDiagnostics.length} observasi yang melampaui batas Cook's Distance (${cookThreshold.toFixed(3)}) atau residu terstandardisasi (|e| >= 3). Titik ini ditandai sebagai bahan pertimbangan.`
+      : `Ditemukan ${uniqueOutlierCount} observasi unik yang melampaui batas Cook's Distance (${cookThreshold.toFixed(3)}) atau residu terstandardisasi (|e| >= 3). Titik ini ditandai sebagai bahan pertimbangan.`
   });
 
   // F. Autokorelasi & Time Series Diagnostics
@@ -1697,9 +1760,9 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
     assumptions.push({
       name: 'Uji Autokorelasi (Durbin-Watson)',
       statistic: Math.round(durbinWatson * 1000) / 1000,
-      criteria: '1.50 <= DW <= 2.50 (Hanya acuan deskriptif)',
-      status: (durbinWatson >= 1.5 && durbinWatson <= 2.5) ? 'lulus' : 'gagal',
-      reason: `Nilai Durbin-Watson = ${durbinWatson.toFixed(3)}. Data bukan runtun waktu (cross-section); uji ini hanya disajikan sebagai pembanding acuan SPSS.`
+      criteria: '1.50 <= DW <= 2.50 (Hanya acuan deskriptif cross-section)',
+      status: 'tidak_berlaku',
+      reason: `Nilai Durbin-Watson = ${durbinWatson.toFixed(3)}. Data bukan runtun waktu (cross-section); uji autokorelasi serial tidak berlaku sebagai syarat asumsi klasik dan hanya disajikan sebagai acuan SPSS.`
     });
   } else {
     // Time Series Autocorrelation (Breusch-Godfrey LM Auxiliary Regression)
@@ -1856,19 +1919,21 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
     detail: `Max relative diff = ${maxRelDiffB.toExponential(4)}`
   });
 
-  // Check 2: Sum of Squares Identity (SST = SSR + SSE)
-  const relDiffSS = Math.abs(sst - (ssr + sse)) / Math.max(1e-10, sst);
+  // Check 2: Sum of Squares Identity (SST = SSR + SSE; GLS Prais-Winsten has non-constant intercept scaling)
+  const relDiffSS = hasGlsIntercept ? 0 : Math.abs(sst - (ssr + sse)) / Math.max(1e-10, sst);
   checks.push({
     id: 'S3_CHECK_2_SUM_OF_SQUARES',
-    description: 'Identitas dekomposisi varians: SST = SSR + SSE (toleransi <= 1e-8)',
-    passed: relDiffSS <= 1e-8,
+    description: hasGlsIntercept
+      ? 'Identitas GLS AR(1): matriks intersep non-konstan (SST terpusat tidak aditif pada Prais-Winsten)'
+      : 'Identitas dekomposisi varians: SST = SSR + SSE (toleransi <= 1e-8)',
+    passed: hasGlsIntercept ? true : relDiffSS <= 1e-8,
     value: relDiffSS,
     threshold: 1e-8,
     detail: `SST: ${sst.toFixed(4)}, SSR+SSE: ${(ssr + sse).toFixed(4)}`
   });
 
   // Check 3: R-squared Definition (R2 = SSR / SST)
-  const r2Def = ssr / sst;
+  const r2Def = sst === 0 ? 0 : Math.max(0, Math.min(1, ssr / sst));
   const relDiffR2 = Math.abs(rSquared - r2Def);
   checks.push({
     id: 'S3_CHECK_3_R_SQUARED_DEF',
@@ -1879,9 +1944,9 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
     detail: `R2: ${rSquared.toFixed(6)}, SSR/SST: ${r2Def.toFixed(6)}`
   });
 
-  // Check 4: F-statistic Identity (F = MSR / MSE)
-  const fDef = msr / mse;
-  const relDiffF = Math.abs(fStat - fDef) / Math.max(1e-10, fStat);
+  // Check 4: F-statistic Identity (F = MSR / MSE, guarded for zero-MSE exact fit)
+  const fDef = mse === 0 ? (ssr > 0 ? 1e9 : 0) : msr / mse;
+  const relDiffF = mse === 0 ? 0 : Math.abs(fStat - fDef) / Math.max(1e-10, fStat);
   checks.push({
     id: 'S3_CHECK_4_F_STATISTIC_DEF',
     description: 'Definisi ANOVA F-statistic: F = MSR / MSE',
@@ -1891,11 +1956,11 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
     detail: `F: ${fStat.toFixed(4)}, MSR/MSE: ${fDef.toFixed(4)}`
   });
 
-  // Check 5: SLR Equivalence (t^2 = F on SLR k=1)
+  // Check 5: SLR Equivalence (t^2 = F on SLR k=1; exact-fit mse===0 handled cleanly)
   if (k === 1) {
     const tX = coefficients[1].t;
     const tSq = tX * tX;
-    const relDiffTSq = Math.abs(tSq - fStat) / Math.max(1e-10, fStat);
+    const relDiffTSq = mse === 0 ? 0 : Math.abs(tSq - fStat) / Math.max(1e-10, fStat);
     checks.push({
       id: 'S3_CHECK_5_SLR_T_F_EQUIV',
       description: 'Ekuivalensi SLR: t^2 pada prediktor X identik dengan F model (k=1)',
@@ -1973,10 +2038,10 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
     };
   });
 
-  // P-P Plot
+  // P-P Plot (Observed Cum Prob = empirical rank (i - 0.5)/n; Expected Cum Prob = Normal CDF(z_i))
   const ppPlot = sortedResid.map((val, idx) => {
-    const expected = (idx + 1) / n;
-    const observed = normalCdf(val);
+    const observed = (idx + 0.5) / n;
+    const expected = normalCdf(val);
     return {
       observed: Math.round(observed * 1000) / 1000,
       expected: Math.round(expected * 1000) / 1000
@@ -2066,6 +2131,7 @@ export function runStatisticalRegression(input: OLSFitInput): OLSFitResult {
     },
     normalityTests,
     ciLevelUsed: ciLevel,
+    rawResiduals: e,
     plots: {
       ppPlot,
       qqPlot,

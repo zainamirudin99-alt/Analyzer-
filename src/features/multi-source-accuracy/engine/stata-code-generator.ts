@@ -65,7 +65,7 @@ export function buildStepStataCommands(params: {
     `* Step 2: Panel Structure Identification & Balance Audit (Built-in Stata 17/18)`,
     `capture confirm numeric variable ${entVar}`,
     `if _rc != 0 {`,
-    `    encode ${panel.entityColumn}, gen(panel_entity_id)`,
+    `    encode ${entVar}, gen(panel_entity_id)`,
     `} `,
     `else {`,
     `    gen long panel_entity_id = ${entVar}`,
@@ -116,7 +116,8 @@ export function buildStepStataCommands(params: {
           `gen double mean_12 = 0.5 * (harm_${srcVars[0]} + harm_${srcVars[1]})`,
           `loneway diff_12 panel_entity_id // Dekomposisi varians selisih antarkota vs dalam-kota`,
           `reg diff_12 mean_12, vce(cluster panel_entity_id) // Uji proportional bias`,
-          `gen double abs_centered_diff = abs(diff_12 - r(b)[1,1])`,
+          `quietly summarize diff_12`,
+          `gen double abs_centered_diff = abs(diff_12 - r(mean))`,
           `reg abs_centered_diff mean_12, vce(cluster panel_entity_id) // Uji heteroskedastisitas selisih`
         ].join('\n')
       : [
@@ -131,9 +132,28 @@ export function buildStepStataCommands(params: {
   const activeRec = transformation.recommendations.find(
     r => r.id === transformation.activeTransformation
   );
+  const workPrefixMap: Record<string, string> = {
+    LOG: 'ln_',
+    LOG1P: 'ln1p_',
+    SQRT: 'sqrt_',
+    BOX_COX: 'bc_',
+    YEO_JOHNSON: 'yj_',
+    STANDARDIZATION_Z: 'z_',
+    DEMEANING_WITHIN: 'dm_',
+    FIRST_DIFFERENCE: 'fd_',
+    TEMPORAL_DETRENDING: 'dt_',
+    SPATIAL_ADJUSTMENT: 'sp_',
+    OUTLIER_WINSORIZE_SENSITIVITY: 'w_'
+  };
+  const activeWorkPrefix =
+    activeRec && activeRec.eligibleOnCurrentData && workPrefixMap[transformation.activeTransformation]
+      ? workPrefixMap[transformation.activeTransformation]
+      : 'harm_';
+  const workVars = srcVars.map(v => `${activeWorkPrefix}${v}`);
+  const workList = workVars.join(' ');
   const step7Code = [
     `* Step 7: Data Preprocessing & Approved Transformation (Built-in Stata 17/18)`,
-    `* Transformasi Aktif: ${transformation.activeTransformation}`,
+    `* Transformasi Aktif: ${transformation.activeTransformation} (Variabel kerja Step 8: ${activeWorkPrefix}*)`,
     transformation.dropDuplicates ? `duplicates drop panel_entity_id ${timeVar}, force` : `* Duplikat dipertahankan untuk audit`,
     activeRec?.stataCommand ?? `* Skala kerja tetap menggunakan harm_*`
   ].join('\n');
@@ -179,7 +199,7 @@ export function buildStepStataCommands(params: {
       `end`,
       `bootstrap slope=r(slope) intercept=r(intercept) mean_diff=r(mean_diff), ///`,
       `    reps(${bootstrapReplications}) seed(${bootstrapSeed}) cluster(panel_entity_id): ///`,
-      `    msma_deming_ba harm_${srcVars[0]} harm_${srcVars[1]}, lambda(${demingLambdaRatio})`
+      `    msma_deming_ba ${workVars[0]} ${workVars[1]}, lambda(${demingLambdaRatio})`
     ].join('\n');
   } else if (sources.length === 3) {
     step8Code = [
@@ -220,11 +240,11 @@ export function buildStepStataCommands(params: {
       `    st_numscalar("__tca_r2_3", ((C[1,3]*C[2,3])/C[1,2]) / C[3,3])`,
       `}`,
       `end`,
-      `msma_tca3 ${srcVars.map(v => `harm_${v}`).join(' ')}`,
+      `msma_tca3 ${workList}`,
       `return list`,
       `bootstrap ev1=r(err_var_1) ev2=r(err_var_2) ev3=r(err_var_3), ///`,
       `    reps(${bootstrapReplications}) seed(${bootstrapSeed}) cluster(panel_entity_id): ///`,
-      `    msma_tca3 ${srcVars.map(v => `harm_${v}`).join(' ')}`
+      `    msma_tca3 ${workList}`
     ].join('\n');
   } else {
     step8Code = [
@@ -254,7 +274,7 @@ export function buildStepStataCommands(params: {
       `        printf("Source %f Calibrated Error Variance = %9.4f\\n", k, acc / max((1, cnt)))`,
       `    }`,
       `}`,
-      `msma_nch_ensemble("${srcVars.map(v => `harm_${v}`).join(' ')}")`,
+      `msma_nch_ensemble("${workList}")`,
       `end`
     ].join('\n');
   }
@@ -264,12 +284,12 @@ export function buildStepStataCommands(params: {
     `* Paket eksternal opsional jika menguji regresi FE berdimensi tinggi / Driscoll-Kraay SE:`,
     `* ssc install reghdfe, replace`,
     `* ssc install xtscc, replace`,
-    `egen double city_mean_ref = mean(harm_${srcVars[0]}), by(panel_entity_id)`,
+    `egen double city_mean_ref = mean(${workVars[0]}), by(panel_entity_id)`,
     `summarize city_mean_ref, detail`,
     `scalar med_city = r(p50)`,
     sources.length === 3
-      ? `msma_tca3 ${srcVars.map(v => `harm_${v}`).join(' ')} if city_mean_ref >= scalar(med_city)\nmsma_tca3 ${srcVars.map(v => `harm_${v}`).join(' ')} if city_mean_ref < scalar(med_city)`
-      : `correlate ${srcVars.map(v => `harm_${v}`).join(' ')} if city_mean_ref >= scalar(med_city), covariance`
+      ? `msma_tca3 ${workList} if city_mean_ref >= scalar(med_city)\nmsma_tca3 ${workList} if city_mean_ref < scalar(med_city)`
+      : `correlate ${workList} if city_mean_ref >= scalar(med_city), covariance`
   ].join('\n');
 
   return [

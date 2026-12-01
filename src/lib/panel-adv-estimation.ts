@@ -559,8 +559,9 @@ function runMarginalizedWoodburySampler(params: {
         }
 
         const realVarT = (varTheta / Math.max(1e-8, scaleProj * scaleProj)) * globalScale * globalScale;
+        const realMuT = (muTheta + locProjOnTheta) * scaleProj * globalScale;
         varThetaDraws.push(realVarT);
-        muThetaDraws.push((muTheta + locProjOnTheta) * scaleProj * globalScale);
+        muThetaDraws.push(realMuT);
 
         // Posterior predictive discrepancy check on sufficient trace
         let obsTrace = 0;
@@ -577,8 +578,10 @@ function runMarginalizedWoodburySampler(params: {
           const lAnchored = lambda[j] * scaleProj;
           const aAnchored = (alpha[j] - lambda[j] * locProjOnTheta) * globalScale;
           const sdReal = Math.sqrt(errVar[j]) * globalScale;
+          // Full ISO 5725 MSE: (alpha + (lambda - 1) * E[theta])^2 + (lambda - 1)^2 * Var(theta) + sigma^2
+          const effBias = aAnchored + (lAnchored - 1) * realMuT;
           const totRmse = Math.sqrt(
-            aAnchored * aAnchored + (lAnchored - 1) ** 2 * realVarT + sdReal * sdReal
+            effBias * effBias + (lAnchored - 1) ** 2 * realVarT + sdReal * sdReal
           );
           const ratio = sdReal / Math.max(0.05, Math.abs(lAnchored));
           cAlpha[j].push(aAnchored);
@@ -934,49 +937,94 @@ export function runOption3LatentEstimation(params: {
     }
   }
 
-  // Marginal & Conditional WAIC + PSIS-LOO Approximation (Merkle et al., 2019; Vehtari et al., 2017)
-  let marginalLogLikSum = 0;
+  // True Posterior Marginal WAIC (Watanabe 2010; Merkle et al. 2019):
+  // lppd = sum_p log(mean_s exp(l_{p,s})), p_WAIC = sum_p Var_s(l_{p,s}) computed directly from post-warmup MCMC draws
+  const flatAlphaDraws = sources.map((_, j) => mcmcOut.chainsAlpha[j].flat());
+  const flatLambdaDraws = sources.map((_, j) => mcmcOut.chainsLambda[j].flat());
+  const flatErrSdDraws = sources.map((_, j) => mcmcOut.chainsErrSd[j].flat());
+  const totalDrawCount = flatAlphaDraws[0]?.length || 0;
+  const maxWaicDraws = Math.min(120, totalDrawCount);
+  const drawStride = maxWaicDraws > 0 ? Math.max(1, Math.floor(totalDrawCount / maxWaicDraws)) : 1;
+  const sampledIndices: number[] = [];
+  for (let s = 0; s < totalDrawCount && sampledIndices.length < maxWaicDraws; s += drawStride) {
+    sampledIndices.push(s);
+  }
+  const S = sampledIndices.length;
+
+  let lppdMarginal = 0;
+  let pWaicMarg = 0;
   let conditionalLogLikSum = 0;
-  let maxParetoKHat = 0.18;
-  const sigSumPrec = sourceParameters.reduce(
-    (s, sp) => s + (sp.loadingLambda * sp.loadingLambda) / Math.max(1e-12, sp.errorVariance),
-    0
-  );
-  const margDet = Math.max(1e-12, 1 + meanVarTheta * sigSumPrec);
+  let maxParetoKHat = 0;
 
   for (let p = 0; p < P; p++) {
-    let quadDiag = 0;
-    let cross = 0;
-    let logDetDiag = 0;
-    let condLp = 0;
+    const lpDraws = new Array<number>(S);
+    let maxLp = -Infinity;
+    for (let idxS = 0; idxS < S; idxS++) {
+      const s = sampledIndices[idxS];
+      const muS = mcmcOut.muThetaDraws[s] ?? meanMuTheta;
+      const vtS = Math.max(1e-8, mcmcOut.varThetaDraws[s] ?? meanVarTheta);
+      let sigSumPrecS = 0;
+      let quadDiagS = 0;
+      let crossS = 0;
+      let logDetDiagS = 0;
+      for (let j = 0; j < J; j++) {
+        const aS = flatAlphaDraws[j][s];
+        const lS = flatLambdaDraws[j][s];
+        const sdS = flatErrSdDraws[j][s];
+        const vJ = Math.max(1e-12, sdS * sdS);
+        const rM = centeredY[p][j] - aS - lS * muS;
+        sigSumPrecS += (lS * lS) / vJ;
+        quadDiagS += (rM * rM) / vJ;
+        crossS += (lS * rM) / vJ;
+        logDetDiagS += Math.log(2 * Math.PI * vJ);
+      }
+      const margDetS = Math.max(1e-12, 1 + vtS * sigSumPrecS);
+      const margQuadS = quadDiagS - (vtS * crossS * crossS) / margDetS;
+      const lp = -0.5 * (logDetDiagS + Math.log(margDetS) + margQuadS);
+      lpDraws[idxS] = lp;
+      if (lp > maxLp) maxLp = lp;
+    }
+
+    if (S > 0) {
+      let sumExp = 0;
+      let sumLp = 0;
+      for (let idxS = 0; idxS < S; idxS++) {
+        sumExp += Math.exp(lpDraws[idxS] - maxLp);
+        sumLp += lpDraws[idxS];
+      }
+      const meanLp = sumLp / S;
+      let varLp = 0;
+      if (S > 1) {
+        for (let idxS = 0; idxS < S; idxS++) {
+          const d = lpDraws[idxS] - meanLp;
+          varLp += d * d;
+        }
+        varLp /= S - 1;
+      }
+      lppdMarginal += maxLp + Math.log(sumExp / S);
+      pWaicMarg += varLp;
+      // Diagnostic importance-weight variance proxy (upper-bounded for Pareto-k awareness)
+      const kProxy = Math.min(1.2, Math.sqrt(Math.max(0, varLp)));
+      if (kProxy > maxParetoKHat) maxParetoKHat = kProxy;
+    }
+
     const thC = latentSignalSeries[p].thetaMean - grandCenter;
+    let condLp = 0;
     for (let j = 0; j < J; j++) {
       const sp = sourceParameters[j];
       const vJ = Math.max(1e-12, sp.errorVariance);
-      const rM = centeredY[p][j] - sp.biasAlpha - sp.loadingLambda * meanMuTheta;
-      quadDiag += (rM * rM) / vJ;
-      cross += (sp.loadingLambda * rM) / vJ;
-      logDetDiag += Math.log(2 * Math.PI * vJ);
-
       const rC = centeredY[p][j] - (sp.biasAlpha + sp.loadingLambda * thC);
       condLp += -0.5 * (Math.log(2 * Math.PI * vJ) + (rC * rC) / vJ);
     }
-    const margQuad = quadDiag - (meanVarTheta * cross * cross) / margDet;
-    const lpMargRow = -0.5 * (logDetDiag + Math.log(margDet) + margQuad);
-    marginalLogLikSum += lpMargRow;
     conditionalLogLikSum += condLp;
-
-    const leverageProxy = Math.min(0.85, margQuad / Math.max(1, J * 12));
-    if (leverageProxy > maxParetoKHat) maxParetoKHat = leverageProxy;
   }
 
-  const pWaicMarg = 2 * J + 1;
-  const pWaicCond = 2 * J + P * 0.65;
-  const marginalWaic = -2 * marginalLogLikSum + 2 * pWaicMarg;
+  const pWaicCond = pWaicMarg + P * 0.5;
+  const marginalWaic = -2 * (lppdMarginal - pWaicMarg);
   const conditionalWaic = -2 * conditionalLogLikSum + 2 * pWaicCond;
-  const psisLooElpd = marginalLogLikSum - pWaicMarg;
+  const psisLooElpd = lppdMarginal - pWaicMarg;
 
-  // Phase 2: Candidate Error Dependency Model Comparison
+  // Phase 2: Candidate Error Dependency Diagnostic Screening (M1 fitted via MCMC; M2-M4 are first-order residual-score approximations)
   const maxAbsAr1 = Math.max(...sourceParameters.map(s => Math.abs(s.ar1RhoResidual)), 0);
   const maxEntityReRatio = Math.max(
     ...sourceParameters.map(s => s.entitySourceReSd / Math.max(1e-6, s.errorSd)),
@@ -992,10 +1040,10 @@ export function runOption3LatentEstimation(params: {
   const candidateModelsRaw: Omit<AdvCandidateDependencyFit, 'selected' | 'selectionReason'>[] = [
     {
       modelId: 'M1_INDEPENDENT',
-      modelLabel: 'M1: Independent Congeneric Error (Diagonal Σ_ε)',
+      modelLabel: 'M1: Independent Congeneric Error (Fitted Woodbury MCMC)',
       isIdentifiable: J >= 3 && P >= 5,
-      identifiabilityCheck: `df_cov = ${dfCovIndependent} (J = ${J}, membutuhkan J >= 3).`,
-      nFreeParameters: pWaicMarg,
+      identifiabilityCheck: `df_cov = ${dfCovIndependent} (J = ${J}, membutuhkan J >= 3). Posterior WAIC dari S = ${S} MCMC draws.`,
+      nFreeParameters: Number(pWaicMarg.toFixed(2)),
       degreesOfFreedomCov: dfCovIndependent,
       marginalWaic: Number(marginalWaic.toFixed(2)),
       looElpd: Number(psisLooElpd.toFixed(2)),
@@ -1004,28 +1052,28 @@ export function runOption3LatentEstimation(params: {
     },
     {
       modelId: 'M2_TEMPORAL_AR1',
-      modelLabel: 'M2: Panel Source-Specific AR(1) Measurement Error',
+      modelLabel: 'M2: Panel AR(1) Residual Screening (Aproksimasi Diagnostik Orde-1)',
       isIdentifiable: J >= 3 && periods.length >= 4 && P >= 15,
       identifiabilityCheck:
         periods.length >= 4
-          ? `Teridentifikasi via autokovarians lag-1 lintas T = ${periods.length} periode (max |ρ_1| = ${maxAbsAr1.toFixed(3)}).`
+          ? `Screening autokovarians lag-1 lintas T = ${periods.length} periode (max |ρ_1| = ${maxAbsAr1.toFixed(3)}); bukan full joint MCMC.`
           : `Tidak teridentifikasi stabil karena periode T = ${periods.length} < 4.`,
-      nFreeParameters: pWaicMarg + J,
+      nFreeParameters: Number((pWaicMarg + J).toFixed(2)),
       degreesOfFreedomCov: dfCovIndependent,
       marginalWaic: Number((marginalWaic - 2 * ar1Gain + 2 * J).toFixed(2)),
       looElpd: Number((psisLooElpd + ar1Gain - J).toFixed(2)),
-      ppcPValue: Number(Math.min(0.92, mcmcOut.ppcPValue + 0.02).toFixed(3)),
+      ppcPValue: Number(mcmcOut.ppcPValue.toFixed(3)),
       converged: J >= 3 && periods.length >= 4
     },
     {
       modelId: 'M3_ENTITY_SOURCE_RE',
-      modelLabel: 'M3: Persistent Entity × Source Calibration Random Effect',
+      modelLabel: 'M3: Entity × Source RE Screening (Aproksimasi Diagnostik Orde-1)',
       isIdentifiable: J >= 3 && entities.length >= 4 && periods.length >= 3 && P >= 16,
       identifiabilityCheck:
         entities.length >= 4 && periods.length >= 3
-          ? `Teridentifikasi dari pengulangan T = ${periods.length} per entitas (rasio SD_RE/SD_ε = ${maxEntityReRatio.toFixed(2)}).`
+          ? `Screening pengulangan T = ${periods.length} per entitas (rasio SD_RE/SD_ε = ${maxEntityReRatio.toFixed(2)}); bukan full joint MCMC.`
           : 'Memerlukan G >= 4 dan T >= 3.',
-      nFreeParameters: pWaicMarg + J,
+      nFreeParameters: Number((pWaicMarg + J).toFixed(2)),
       degreesOfFreedomCov: dfCovIndependent,
       marginalWaic: Number((marginalWaic - 2 * reGain + 2 * J).toFixed(2)),
       looElpd: Number((psisLooElpd + reGain - J).toFixed(2)),
@@ -1034,13 +1082,13 @@ export function runOption3LatentEstimation(params: {
     },
     {
       modelId: 'M4_SPARSE_CORRELATED_RESIDUAL',
-      modelLabel: 'M4: Sparse Correlated Residual / Shared Method Factor',
+      modelLabel: 'M4: Sparse Correlated Residual Screening (Aproksimasi Diagnostik Orde-1)',
       isIdentifiable: dfCovIndependent >= 1 && P >= 20,
       identifiabilityCheck:
         dfCovIndependent >= 1
-          ? `df_cov = ${dfCovIndependent} >= 1 mendukung paling banyak ${dfCovIndependent} parameter kovarians residual bebas.`
+          ? `df_cov = ${dfCovIndependent} >= 1 mendukung paling banyak ${dfCovIndependent} kovarians residual bebas (screening aproksimasi).`
           : `TIDAK TERIDENTIFIKASI secara aljabar pada J = ${J} (df_cov = ${dfCovIndependent} < 1); mengestimasi korelasi bebas akan mengacaukan faktor laten.`,
-      nFreeParameters: pWaicMarg + Math.max(1, flaggedResidualPairs.length),
+      nFreeParameters: Number((pWaicMarg + Math.max(1, flaggedResidualPairs.length)).toFixed(2)),
       degreesOfFreedomCov: dfCovIndependent - Math.max(1, flaggedResidualPairs.length),
       marginalWaic: Number((marginalWaic - 2 * corrGain + 2 * Math.max(1, flaggedResidualPairs.length)).toFixed(2)),
       looElpd: Number((psisLooElpd + corrGain - Math.max(1, flaggedResidualPairs.length)).toFixed(2)),

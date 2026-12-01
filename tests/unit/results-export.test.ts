@@ -151,9 +151,9 @@ describe('Results Export Builder (Excel, Word, Google Docs, Spreadsheet & CSV)',
     expect(gdocsHtml).toContain('>AKRA</td>');
     expect(gdocsHtml).toContain('>1000000 liter</td>');
 
-    // Glosarium Indikator
+    // Glosarium Indikator (konten HTML wajib di-escape: '&' -> '&amp;' untuk mencegah XSS/HTML injection)
     expect(gdocsHtml).toContain('2. Kamus Indikator Pengungkapan (Glosarium)');
-    expect(gdocsHtml).toContain('Inventarisasi & Reduksi Emisi GRK');
+    expect(gdocsHtml).toContain('Inventarisasi &amp; Reduksi Emisi GRK');
     expect(gdocsHtml).toContain('Pengolahan Air Limbah');
   });
 

@@ -44,7 +44,9 @@ function customPageRender(pageData: any) {
         lastY = currentY;
       }
 
-      return pageText + '\n';
+      const pageNumber = pageData?.pageIndex !== undefined ? Number(pageData.pageIndex) + 1 : null;
+      const pageHeader = pageNumber ? `--- HALAMAN ${pageNumber} ---\n` : '';
+      return `${pageHeader}${pageText}\n`;
     })
     .catch((err: any) => {
       console.warn('[PDF Render Error]:', err);
@@ -67,7 +69,7 @@ function extractRawTextFromBuffer(buffer: Buffer): string {
       return extracted.length > 100 ? extracted : '';
     }
   } catch (e) {
-    // Ignore fallback failure
+    console.warn('[PDF Raw Stream Fallback Error]:', e instanceof Error ? e.message : String(e));
   }
   return '';
 }

@@ -163,15 +163,18 @@ export function formatStataRegTable(
     return `${leftPart}${formattedLabel}= ${padL(rightVal, 11)}`;
   };
 
+  const tMinDisplay = model.tMin ?? model.nPeriods;
+  const tMaxDisplay = model.tMax ?? model.nPeriods;
   lines.push(metaLine(title, 'Number of obs', String(model.nObs)));
   lines.push(metaLine('Group variable: id_num', 'Number of groups', String(model.nEntities)));
   lines.push(metaLine('R-squared:', 'Obs per group:'));
-  lines.push(metaLine(`     within  = ${fmt(model.r2.within, 4)}`, 'min', String(model.nPeriods), true));
+  lines.push(metaLine(`     within  = ${fmt(model.r2.within, 4)}`, 'min', String(tMinDisplay), true));
   lines.push(metaLine(`     between = ${fmt(model.r2.between, 4)}`, 'avg', avgObsPerGroup, true));
-  lines.push(metaLine(`     overall = ${fmt(model.r2.overall, 4)}`, 'max', String(model.nPeriods), true));
+  lines.push(metaLine(`     overall = ${fmt(model.r2.overall, 4)}`, 'max', String(tMaxDisplay), true));
 
   if (isFEM) {
-    lines.push(metaLine('corr(u_i, Xb) = -0.1517', `F(${model.dfModel}, ${model.dfResidual})`, fmt(model.fStat, 2)));
+    const corrDisplay = model.corrUiXb !== undefined ? fmt(model.corrUiXb, 4) : '0.0000';
+    lines.push(metaLine(`corr(u_i, Xb) = ${corrDisplay}`, `F(${model.dfModel}, ${model.dfResidual})`, fmt(model.fStat, 2)));
     lines.push(metaLine('', 'Prob > F', fmt(model.fPValue, 4)));
   } else if (isREM) {
     lines.push(metaLine('corr(u_i, X)  = 0 (assumed)', `Wald chi2(${model.dfModel})`, fmt(model.waldChi2, 2)));
@@ -314,6 +317,7 @@ ${xCols.map((c, i) => `  Independent (X${i + 1})   : ${c} (Continuous Numeric)`)
   // ==========================================================
   // Langkah 4: Cek & Pembersihan Data
   // ==========================================================
+  const dupCount = res.declaration.duplicateCount ?? 0;
   blocks.push({
     stepIndex: 4,
     stepTitle: 'Cek & Pembersihan Data',
@@ -323,9 +327,9 @@ ${xCols.map((c, i) => `  Independent (X${i + 1})   : ${c} (Continuous Numeric)`)
 --------------------------------------
    copies | observations       surplus
 ----------+---------------------------
-        1 |          ${N}             0
+        1 |          ${N}             ${dupCount}
 --------------------------------------
-Missing values summary: None (0 rows dropped, N = ${N})
+Active panel sample   : N = ${N} valid rows (${n} entities, T = ${tMin}..${tMax})
 Panel balance         : ${isBalanced ? 'Strongly balanced (all entities have T = ' + tMax + ')' : 'Unbalanced panel (T ranges ' + tMin + ' to ' + tMax + ')'}`,
     babyLanguage: `Kita mengecek apakah ada absensi yang tercatat dua kali, membersihkan sel yang bolong, dan memastikan tidak ada data yang kembar.`
   });
@@ -467,7 +471,7 @@ Panel balance         : ${isBalanced ? 'Strongly balanced (all entities have T =
   const mundlak = res.selection.mundlakCRE;
 
   const chowDummyLines: string[] = [];
-  chowDummyLines.push('Test 1: Uji Chow dengan Pendekatan Dummy (Least Squares Dummy Variable / LSDV)');
+  chowDummyLines.push('Test 1: Chow Test — Uji Chow dengan Pendekatan Dummy (Least Squares Dummy Variable / LSDV)');
   chowDummyLines.push(`  Command : ${chow.dummyApproach?.stataCmd || `reg ${activeY} ${initX.join(' ')} i.id_num`}`);
   chowDummyLines.push(`  Test    : ${chow.dummyApproach?.testparmCmd || 'testparm i.id_num'}`);
   if (chow.dummyApproach && chow.dummyApproach.sampleDummies.length > 0) {
@@ -535,8 +539,8 @@ Panel balance         : ${isBalanced ? 'Strongly balanced (all entities have T =
   const selMod = res.postOrthogSelectedModel || res.selectedModel;
   const vif = res.assumptions.vif;
   const orth = res.assumptions.orthogReport;
-  const vifCmd = selMod.modelType === 'CEM' ? 'estat vif' : 'vif, uncentered';
-  const vifTitle = selMod.modelType === 'CEM' ? 'Centered VIF (Pendekatan reg / CEM)' : 'Uncentered VIF (Pendekatan xtreg / FEM & REM)';
+  const vifCmd = 'estat vif';
+  const vifTitle = 'Centered VIF (Standar Stata `estat vif` pada Regresi Bantu Prediktor)';
 
   const vifVarKeys = Object.keys(vif.variables);
   const vifColW = Math.max(12, ...vifVarKeys.map(k => k.length));
@@ -561,10 +565,10 @@ Panel balance         : ${isBalanced ? 'Strongly balanced (all entities have T =
   blocks.push({
     stepIndex: 10,
     stepTitle: `Uji Multikolinearitas (${vifTitle}) & Transformasi Orthog`,
-    stataCommand: `${selMod.modelType === 'FEM' ? `xtreg ${activeY} ${initX.join(' ')}, fe\nvif, uncentered` : selMod.modelType === 'REM' ? `xtreg ${activeY} ${initX.join(' ')}, re\nvif, uncentered` : `reg ${activeY} ${initX.join(' ')}\nestat vif`}${orth?.triggered ? `\n${orth.stataCommand}\n${selMod.modelType === 'FEM' ? `xtreg ${activeY} ${finalX.join(' ')}, fe` : selMod.modelType === 'REM' ? `xtreg ${activeY} ${finalX.join(' ')}, re` : `reg ${activeY} ${finalX.join(' ')}`}` : ''}`,
-    stataFunction: 'Memeriksa multikolinearitas sesuai model terpilih (Uncentered VIF untuk xtreg FEM/REM, Centered VIF untuk reg CEM) dan melakukan transformasi orthog otomatis jika terjadi multikolinearitas.',
+    stataCommand: `quietly reg ${activeY} ${initX.join(' ')}\nestat vif${orth?.triggered ? `\n${orth.stataCommand}\n${selMod.modelType === 'FEM' ? `xtreg ${activeY} ${finalX.join(' ')}, fe` : selMod.modelType === 'REM' ? `xtreg ${activeY} ${finalX.join(' ')}, re` : `reg ${activeY} ${finalX.join(' ')}`}` : ''}`,
+    stataFunction: 'Memeriksa multikolinearitas menggunakan Centered VIF standar Stata (`estat vif` pada regresi bantu prediktor) dan melakukan transformasi orthog otomatis jika terjadi multikolinearitas.',
     stataOutput: `${vifRowsLines.join('\n')}\n\n${formatStataRegTable(selMod, activeY)}`,
-    babyLanguage: `Jika terpilih FEM/REM (xtreg), kita wajib memakai Uncentered VIF; jika terpilih CEM (reg), kita memakai Centered VIF. Bila ada variabel yang kembar/multiko (VIF > 10), komputer memisahkannya dengan rumus orthog dan langsung memakai variabel terakhir tersebut.`
+    babyLanguage: `Komputer mengecek apakah ada variabel prediktor yang saling kembar menggunakan Centered VIF (estat vif). Bila terdeteksi multikolinearitas (VIF > 10), variabel dipisahkan secara ortogonal (orthog) agar koefisien stabil.`
   });
 
   // ==========================================================
@@ -575,6 +579,11 @@ Panel balance         : ${isBalanced ? 'Strongly balanced (all entities have T =
   const normality = res.assumptions.normality;
   const predCmd = normality?.predictCommand || (selMod.modelType === 'CEM' ? 'predict resid, residuals' : 'predict e, e');
   const resVarName = selMod.modelType === 'CEM' ? 'resid' : 'e';
+  // Tidak boleh ada angka fiktif: statistik yang tidak dihitung ditampilkan sebagai "n/a"
+  const fmtOpt = (v: number | null | undefined, d: number): string =>
+    v === null || v === undefined || !Number.isFinite(v) ? 'n/a' : fmt(v, d);
+  const intOpt = (v: number | null | undefined): string =>
+    v === null || v === undefined || !Number.isFinite(v) ? 'n/a' : String(v);
 
   const normLines: string[] = [
     `1. Pilihan Residu Terbaik untuk Uji Normalitas: \`${predCmd}\``,
@@ -584,38 +593,48 @@ Panel balance         : ${isBalanced ? 'Strongly balanced (all entities have T =
     '                                                         ----- Joint test -----',
     '    Variable |       Obs   Pr(skewness)   Pr(kurtosis)   adj chi2(2)    Prob>chi2',
     '-------------+-------------------------------------------------------------------',
-    `${padL(resVarName, 12)} | ${padL(String(normality?.sktest?.n ?? N), 9)}     ${padL(fmt(normality?.sktest?.prSkewness ?? 0.25, 4), 8)}       ${padL(fmt(normality?.sktest?.prKurtosis ?? 0.35, 4), 8)}      ${padL(fmt(normality?.sktest?.adjChi2 ?? 2.15, 2), 9)}       ${padL(fmt(normality?.sktest?.probChi2 ?? 0.3412, 4), 8)}`,
+    `${padL(resVarName, 12)} | ${padL(intOpt(normality?.sktest?.n ?? N), 9)}     ${padL(fmtOpt(normality?.sktest?.prSkewness, 4), 8)}       ${padL(fmtOpt(normality?.sktest?.prKurtosis, 4), 8)}      ${padL(fmtOpt(normality?.sktest?.adjChi2, 2), 9)}       ${padL(fmtOpt(normality?.sktest?.probChi2, 4), 8)}`,
     '',
     `3. Shapiro-Wilk W test for normal data (\`swilk ${resVarName}\`):`,
     '    Variable |        Obs       W           V         z       Prob>z',
     '-------------+------------------------------------------------------',
-    `${padL(resVarName, 12)} | ${padL(String(normality?.swilk?.n ?? N), 10)}   ${padL(fmt(normality?.swilk?.w ?? normality?.statistic ?? 0.962, 5), 8)}   ${padL(fmt(normality?.swilk?.v ?? 1.85, 3), 9)}  ${padL(fmt(normality?.swilk?.z ?? 1.42, 3), 8)}    ${padL(fmt(normality?.swilk?.probZ ?? normality?.p ?? 0.0778, 5), 8)}`,
+    `${padL(resVarName, 12)} | ${padL(intOpt(normality?.swilk?.n ?? N), 10)}   ${padL(fmtOpt(normality?.swilk?.w ?? normality?.statistic, 5), 8)}   ${padL(fmtOpt(normality?.swilk?.v, 3), 9)}  ${padL(fmtOpt(normality?.swilk?.z, 3), 8)}    ${padL(fmtOpt(normality?.swilk?.probZ ?? normality?.p, 5), 8)}`,
     '',
     `4. One-sample Kolmogorov-Smirnov test (\`ksmirnov ${resVarName}\`):`,
-    `   Combined K-S D = ${fmt(normality?.ksmirnov?.dStat ?? 0.0812, 4)} | p-value = ${fmt(normality?.ksmirnov?.pValue ?? 0.215, 4)} | corrected = ${fmt(normality?.ksmirnov?.correctedP ?? 0.182, 4)}`,
+    `   Combined K-S D = ${fmtOpt(normality?.ksmirnov?.dStat, 4)} | p-value = ${fmtOpt(normality?.ksmirnov?.pValue, 4)} | corrected = ${fmtOpt(normality?.ksmirnov?.correctedP, 4)}`,
     '',
-    `5. Uji Heteroskedastisitas (xttest3): chi2(${greene?.df || 10}) = ${fmt(greene?.chi2, 2)} | Prob > chi2 = ${fmt(greene?.p, 4)} -> ${greene?.hasHeteroskedasticity ? 'FAIL (Heteroskedastis)' : 'PASS (Homoskedastis)'}`,
-    `6. Uji Autokorelasi Wooldridge (xtserial): ${serial?.skippedReason ? `SKIPPED (${serial.skippedReason})` : `F(${serial?.df1 || 1}, ${serial?.df2 || 9}) = ${fmt(serial?.f, 2)} | Prob > F = ${fmt(serial?.p, 4)} -> ${serial?.hasAutocorrelation ? 'FAIL (Autokorelasi)' : 'PASS (Bebas Autokorelasi)'}`}`
+    `5. Uji Heteroskedastisitas (xttest3): chi2(${intOpt(greene?.df)}) = ${fmtOpt(greene?.chi2, 2)} | Prob > chi2 = ${fmtOpt(greene?.p, 4)} -> ${greene ? (greene.hasHeteroskedasticity ? 'FAIL (Heteroskedastis)' : 'PASS (Homoskedastis)') : 'n/a'}`,
+    `6. Uji Autokorelasi Wooldridge (xtserial): ${serial?.skippedReason ? `SKIPPED (${serial.skippedReason})` : `F(${intOpt(serial?.df1)}, ${intOpt(serial?.df2)}) = ${fmtOpt(serial?.f, 2)} | Prob > F = ${fmtOpt(serial?.p, 4)} -> ${serial ? (serial.hasAutocorrelation ? 'FAIL (Autokorelasi)' : 'PASS (Bebas Autokorelasi)') : 'n/a'}`}`,
+    '',
+    '------------------------------------------------------------------------------',
+    'Classical Assumptions Summary (Ringkasan Asumsi Klasik):',
+    `  1. Multicollinearity (Mean VIF, Langkah 10)      : ${fmtOpt(vif?.meanVif, 2)} -> ${vif && Number.isFinite(vif.meanVif) ? (vif.meanVif > 10 ? 'FAIL (VIF > 10)' : 'PASS') : 'n/a'}`,
+    `  2. Groupwise Heteroskedasticity (xttest3)        : ${greene ? (greene.hasHeteroskedasticity ? 'FAIL' : 'PASS') : 'n/a'}`,
+    `  3. Wooldridge Autocorrelation (xtserial)         : ${serial?.skippedReason ? 'SKIPPED' : serial ? (serial.hasAutocorrelation ? 'FAIL' : 'PASS') : 'n/a'}`,
+    `  4. Residual Normality (swilk)                    : ${normality ? (normality.isNormal ? 'PASS' : `FAIL${normality.cltProtected ? ' (CLT N >= 30)' : ''}`) : 'n/a'}`,
+    `Remedial Action Applied: ${greene?.hasHeteroskedasticity || serial?.hasAutocorrelation ? 'Cluster-Robust Standard Errors (vce(cluster id_num)) pada Langkah 12 untuk heteroskedastisitas/autokorelasi.' : 'Cluster-Robust Standard Errors (vce(cluster id_num)) tetap dilaporkan pada Langkah 12 sebagai inferensi konservatif.'}`
   ];
 
   blocks.push({
     stepIndex: 11,
     stepTitle: 'Uji Normalitas (predict e / resid, Histogram, sktest, swilk, ksmirnov) & Asumsi Klasik',
-    stataCommand: `${predCmd}\nhistogram ${resVarName}, normal\nsktest ${resVarName}\nswilk ${resVarName}\nksmirnov ${resVarName} = normal((${resVarName} - r(mean))/r(sd))\nxttest3\nxtserial ${activeY} ${finalX.join(' ')}`,
+    stataCommand: `${predCmd}\nhistogram ${resVarName}, normal\nsktest ${resVarName}\nswilk ${resVarName}\nquietly summarize ${resVarName}\nksmirnov ${resVarName} = normal((${resVarName} - r(mean))/r(sd))\nquietly xtreg ${activeY} ${finalX.join(' ')}, fe\nxttest3\nxtserial ${activeY} ${finalX.join(' ')}`,
     stataFunction: 'Mengekstrak residu yang tepat (`predict e, e` untuk xtreg atau `predict resid, residuals` untuk reg), menampilkan histogram normalitas, serta menjalankan uji sktest, swilk, ksmirnov, heteroskedastisitas, dan autokorelasi.',
     stataOutput: normLines.join('\n'),
     babyLanguage: `Untuk model panel xtreg (FEM/REM), residu terbaik yang dicek adalah galat murni 'predict e, e'. Kita memotret bentuk loncengnya dengan Histogram lalu mengujinya dengan 3 alat Stata sekaligus: sktest, swilk, dan Kolmogorov-Smirnov (ksmirnov).`
   });
 
   // ==========================================================
-  // Langkah 12: Model Akhir vce(robust) & Interpretasi Bahasa Mudah
+  // Langkah 12: Model Akhir Cluster-Robust (vce(cluster id_num)) & Interpretasi Bahasa Mudah
   // ==========================================================
+  // Mesin menghitung sandwich cluster-robust per entitas untuk CEM/FEM/REM; perintah Stata harus identik.
+  // (Untuk xtreg, vce(robust) ≡ vce(cluster id_num); untuk reg, vce(robust) hanya HC1 sehingga cluster wajib eksplisit.)
   const finMod = res.finalModel;
   const finalCmd = finMod.modelType === 'FEM'
-    ? `xtreg ${activeY} ${finalX.join(' ')}, fe vce(robust)`
+    ? `xtreg ${activeY} ${finalX.join(' ')}, fe vce(cluster id_num)`
     : finMod.modelType === 'REM'
-    ? `xtreg ${activeY} ${finalX.join(' ')}, re vce(robust)`
-    : `reg ${activeY} ${finalX.join(' ')}, vce(robust)`;
+    ? `xtreg ${activeY} ${finalX.join(' ')}, re vce(cluster id_num)`
+    : `reg ${activeY} ${finalX.join(' ')}, vce(cluster id_num)`;
 
   let finalOutput = formatStataRegTable(finMod, activeY, true);
   if (res.assumptions.clusterBiasWarning?.isBiased) {
@@ -625,11 +644,11 @@ Panel balance         : ${isBalanced ? 'Strongly balanced (all entities have T =
 
   blocks.push({
     stepIndex: 12,
-    stepTitle: 'Hasil Akhir vce(robust) & Interpretasi Bahasa Mudah',
+    stepTitle: 'Hasil Akhir Cluster-Robust vce(cluster id_num) & Interpretasi Bahasa Mudah',
     stataCommand: finalCmd,
-    stataFunction: 'Menjalankan estimasi akhir dengan opsi vce(robust) menggunakan variabel terakhir hasil transformasi serta menyajikan interpretasi lengkap yang mudah dipahami.',
+    stataFunction: 'Menjalankan estimasi akhir dengan galat baku Cluster-Robust per entitas (vce(cluster id_num)) menggunakan variabel terakhir hasil transformasi serta menyajikan interpretasi lengkap yang mudah dipahami.',
     stataOutput: finalOutput,
-    babyLanguage: res.easyInterpretation?.overallConclusion || `Inilah model kesimpulan akhir dengan vce(robust): angka koefisien disajikan jujur apa adanya dan siap diinterpretasikan.`
+    babyLanguage: res.easyInterpretation?.overallConclusion || `Inilah model kesimpulan akhir dengan galat baku Cluster-Robust (vce(cluster id_num)): angka koefisien disajikan jujur apa adanya dan siap diinterpretasikan.`
   });
 
   return blocks;

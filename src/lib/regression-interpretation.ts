@@ -132,7 +132,12 @@ export function generateDeterministicInterpretation(
     const sigStr = a.pValue !== undefined && a.pValue !== null
       ? (a.pValue < 0.001 ? ".000" : a.pValue.toFixed(3).replace(/^0/, ""))
       : "-";
-    const passStatus = a.status === "lulus" ? "terpenuhi" : "gagal";
+    const passStatus =
+      a.status === "lulus"
+        ? "terpenuhi"
+        : a.status === "tidak_berlaku"
+        ? "tidak berlaku"
+        : "gagal";
 
     if (a.name.toLowerCase().includes("normalitas")) {
       const normalConclusion = a.status === "lulus" ? "berdistribusi normal" : "tidak normal";
@@ -185,8 +190,9 @@ export function generateDeterministicInterpretation(
         ? "Estimator Kovarians: Model menggunakan Newey-West Heteroskedasticity and Autocorrelation Consistent (HAC) Covariance Matrix untuk inferensi deret waktu tanpa mengubah koefisien OLS."
         : "Estimator Kovarians: Model menggunakan matriks kovarians OLS analitik standar s²(XᵀX)⁻¹.");
 
-  // Executive summary combining core findings
-  const executiveSummary = `Analisis regresi linear bergaya SPSS terhadap ${yCol} dengan prediktor ${xList} menghasilkan model ${modelFeasible} (F=${fStat}, p=${pValFormatted}, R²=${r2Str}). Sebanyak ${r2Pct}% variasi variabel dependen terasosiasi secara linear dengan prediktor model. ${assumptions.filter(a => a.includes("tidak") || a.includes("gagal")).length > 0 ? "Beberapa uji asumsi klasik terdeteksi melanggar kriteria dan memerlukan perhatian." : "Seluruh asumsi klasik utama terpenuhi."}`;
+  // Executive summary combining core findings (gunakan status terstruktur, bukan pencocokan substring "tidak")
+  const failedAssumptionsCount = result.assumptions.filter(a => a.status === "gagal").length;
+  const executiveSummary = `Analisis regresi linear bergaya SPSS terhadap ${yCol} dengan prediktor ${xList} menghasilkan model ${modelFeasible} (F=${fStat}, p=${pValFormatted}, R²=${r2Str}). Sebanyak ${r2Pct}% variasi variabel dependen terasosiasi secara linear dengan prediktor model. ${failedAssumptionsCount > 0 ? "Beberapa uji asumsi klasik terdeteksi melanggar kriteria dan memerlukan perhatian." : "Seluruh asumsi klasik utama terpenuhi."}`;
 
   return {
     executiveSummary,

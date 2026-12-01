@@ -459,21 +459,31 @@ export function generateStatisticalRecommendations(
     const pVal = autocorrAssump.pValue;
 
     if (!isNA) {
+      const isBG = autocorrAssump.name.toLowerCase().includes('breusch-godfrey');
+      const h0Decision = isBG
+        ? (pVal !== undefined && pVal !== null && pVal <= alpha ? 'Tolak H0' : 'Gagal Tolak H0')
+        : (statVal < 1.5 || statVal > 2.5 ? 'Tolak H0' : 'Gagal Tolak H0');
+      const interpText = isBG
+        ? (isPass
+          ? `Uji Breusch-Godfrey LM = ${statVal.toFixed(3)} (p = ${(pVal ?? 1).toFixed(4)} > alpha ${alpha}). Tidak ditemukan autokorelasi serial yang signifikan pada residual.`
+          : `Uji Breusch-Godfrey LM = ${statVal.toFixed(3)} (p = ${(pVal ?? 0).toFixed(4)} <= alpha ${alpha}). Terindikasi autokorelasi serial signifikan pada residual deret waktu.`)
+        : (isPass
+          ? `Tidak ditemukan autokorelasi serial yang signifikan pada residual (DW = ${statVal.toFixed(3)}, berada pada rentang aman 1.50 - 2.50). Asumsi independensi residual terpenuhi.`
+          : (statVal < 1.5
+            ? `Terindikasi autokorelasi positif (DW = ${statVal.toFixed(3)} < 1.50). Galat pada periode t berkorelasi positif dengan galat periode sebelumnya.`
+            : `Terindikasi autokorelasi negatif (DW = ${statVal.toFixed(3)} > 2.50). Galat berosilasi secara sistematis antar periode waktu.`));
+
       rawCards.push({
         id: 'rec_autocorrelation',
         category: 'autocorrelation',
         testName: autocorrAssump.name,
         statistic: statVal,
-        statisticName: 'Durbin-Watson (d)',
+        statisticName: isBG ? 'Breusch-Godfrey LM (χ²)' : 'Durbin-Watson (d)',
         pValue: pVal,
         alpha,
-        h0Decision: (statVal < 1.5 || statVal > 2.5) ? 'Tolak H0' : 'Gagal Tolak H0',
+        h0Decision,
         status: isPass ? 'LULUS' : 'PELANGGARAN',
-        interpretation: isPass
-          ? `Tidak ditemukan autokorelasi serial yang signifikan pada residual (DW = ${statVal.toFixed(3)}, berada pada rentang aman 1.50 - 2.50). Asumsi independensi residual terpenuhi.`
-          : (statVal < 1.5
-            ? `Terindikasi autokorelasi positif (DW = ${statVal.toFixed(3)} < 1.50). Galat pada periode t berkorelasi positif dengan galat periode sebelumnya.`
-            : `Terindikasi autokorelasi negatif (DW = ${statVal.toFixed(3)} > 2.50). Galat berosilasi secara sistematis antar periode waktu.`),
+        interpretation: interpText,
         potentialCauses: [
           'Ketergantungan waktu (inertia atau momentum) yang tidak terakomodasi dalam variabel independen saat ini.',
           'Dinamika lag variabel: nilai Y periode sekarang dipengaruhi oleh nilai Y atau X periode sebelumnya.',

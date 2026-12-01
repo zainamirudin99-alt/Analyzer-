@@ -2,6 +2,8 @@
 // Google Sheets Safe Fetcher & SSRF Guard
 // ============================================================
 
+import { isAllowedGoogleExportHost, readResponseBufferWithLimit } from './url-guard';
+
 export interface GoogleSheetsFetchResult {
   success: boolean;
   buffer?: Buffer;
@@ -11,6 +13,8 @@ export interface GoogleSheetsFetchResult {
 }
 
 const ALLOWED_HOSTS = ['docs.google.com', 'drive.google.com'];
+const MAX_SHEET_BYTES = 10 * 1024 * 1024;
+const MAX_REDIRECT_HOPS = 5;
 
 /**
  * Validasi dan ekstrak spreadsheet ID dari link Google Sheets
@@ -47,7 +51,8 @@ export function parseGoogleSheetsUrl(rawUrl: string): { isValid: boolean; spread
     }
 
     const spreadsheetId = match[1];
-    let gid = parsed.searchParams.get('gid') || undefined;
+    const rawGid = parsed.searchParams.get('gid');
+    let gid = rawGid && /^[0-9]+$/.test(rawGid) ? rawGid : undefined;
     if (!gid && parsed.hash) {
       const hashMatch = parsed.hash.match(/gid=([0-9]+)/);
       if (hashMatch) {
@@ -61,9 +66,52 @@ export function parseGoogleSheetsUrl(rawUrl: string): { isValid: boolean; spread
   }
 }
 
+export async function safeFetchGoogleUrl(
+  initialUrl: string,
+  signal: AbortSignal,
+  userAgent = 'CED-Analyzer-Bot/1.0 (Google-Sheets-Importer)'
+): Promise<{ response?: Response; authRequired?: boolean; error?: string }> {
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop < MAX_REDIRECT_HOPS; hop++) {
+    const res = await fetch(currentUrl, {
+      method: 'GET',
+      headers: { 'User-Agent': userAgent },
+      signal,
+      redirect: 'manual'
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) {
+        return { error: 'Redirect Google tidak menyertakan alamat tujuan.' };
+      }
+      const nextParsed = new URL(location, currentUrl);
+      if (
+        nextParsed.protocol !== 'https:' ||
+        nextParsed.username ||
+        nextParsed.password ||
+        (nextParsed.port && nextParsed.port !== '443') ||
+        !isAllowedGoogleExportHost(nextParsed.hostname)
+      ) {
+        return { error: `Redirect ke host '${nextParsed.hostname}' ditolak demi keamanan SSRF.` };
+      }
+      if (nextParsed.hostname.toLowerCase() === 'accounts.google.com') {
+        return { authRequired: true };
+      }
+      currentUrl = nextParsed.toString();
+      continue;
+    }
+
+    return { response: res };
+  }
+
+  return { error: 'Terlalu banyak redirect saat mengakses dokumen Google.' };
+}
+
 /**
  * Mengunduh spreadsheet Google Sheets sebagai .xlsx dengan proteksi SSRF,
- * timeout 15 detik, dan batas ukuran 10 MB.
+ * manual redirect check, timeout 15 detik, dan batas ukuran 10 MB.
  */
 export async function fetchGoogleSheetAsXlsx(rawUrl: string): Promise<GoogleSheetsFetchResult> {
   const parseResult = parseGoogleSheetsUrl(rawUrl);
@@ -73,26 +121,28 @@ export async function fetchGoogleSheetAsXlsx(rawUrl: string): Promise<GoogleShee
 
   const { spreadsheetId, gid } = parseResult;
   let exportUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/export?format=xlsx`;
-  if (gid) {
-    exportUrl += `&gid=${gid}`;
+  if (gid && /^[0-9]+$/.test(gid)) {
+    exportUrl += `&gid=${encodeURIComponent(gid)}`;
   }
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15000); // 15s timeout
 
   try {
-    const response = await fetch(exportUrl, {
-      method: 'GET',
-      headers: {
-        'User-Agent': 'CED-Analyzer-Bot/1.0 (Google-Sheets-Importer)'
-      },
-      signal: controller.signal,
-      redirect: 'follow'
-    });
+    const fetchResult = await safeFetchGoogleUrl(exportUrl, controller.signal);
+    if (fetchResult.authRequired) {
+      return {
+        success: false,
+        error: 'Akses Google Sheets ditolak (Private/Restricted).',
+        statusNote: 'Pastikan spreadsheet diatur ke "Siapa saja yang memiliki link dapat melihat" (Anyone with the link can view), atau unduh spreadsheet sebagai file .xlsx lalu gunakan opsi Unggah File.'
+      };
+    }
+    if (fetchResult.error || !fetchResult.response) {
+      return { success: false, error: fetchResult.error || 'Gagal menghubungi Google Sheets.' };
+    }
 
-    clearTimeout(timeoutId);
+    const response = fetchResult.response;
 
-    // Periksa status respon
     if (response.status === 401 || response.status === 403 || response.url.includes('accounts.google.com/ServiceLogin')) {
       return {
         success: false,
@@ -109,24 +159,11 @@ export async function fetchGoogleSheetAsXlsx(rawUrl: string): Promise<GoogleShee
       };
     }
 
-    // Periksa Content-Length jika ada
-    const contentLength = response.headers.get('content-length');
-    if (contentLength && parseInt(contentLength, 10) > 10485760) {
-      return {
-        success: false,
-        error: 'Ukuran spreadsheet melebihi batas maksimal 10 MB.'
-      };
+    const readRes = await readResponseBufferWithLimit(response, MAX_SHEET_BYTES);
+    if (!readRes.ok) {
+      return { success: false, error: readRes.error };
     }
-
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-
-    if (buffer.length > 10485760) {
-      return {
-        success: false,
-        error: 'Ukuran spreadsheet melebihi batas maksimal 10 MB.'
-      };
-    }
+    const buffer = readRes.buffer;
 
     if (buffer.length === 0) {
       return {
@@ -141,7 +178,6 @@ export async function fetchGoogleSheetAsXlsx(rawUrl: string): Promise<GoogleShee
       spreadsheetId
     };
   } catch (err: any) {
-    clearTimeout(timeoutId);
     if (err.name === 'AbortError') {
       return {
         success: false,
@@ -152,5 +188,7 @@ export async function fetchGoogleSheetAsXlsx(rawUrl: string): Promise<GoogleShee
       success: false,
       error: `Terjadi kendala jaringan saat mengunduh Google Sheets: ${err.message}`
     };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }

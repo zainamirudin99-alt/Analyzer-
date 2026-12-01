@@ -181,15 +181,15 @@ export function evaluateOption2VsOption3Methodology(params: {
     },
     {
       aspect: 'Latent estimation',
-      option2Value: `3-Chain Conditional Gibbs MCMC (${option2.latentModel.iterationsPerChain} iterasi/rantai) + Grubbs check`,
+      option2Value: `3-Chain Marginalized Woodbury MCMC (${option2.latentModel.iterationsPerChain} iterasi/rantai) + Grubbs check`,
       option3Value: `${option3.estimation.mcmcDiagnostics.nChains}-Chain Marginalized Woodbury MCMC (${option3.estimation.mcmcDiagnostics.totalPostWarmupDraws} post-warmup draws)`,
-      methodologicalImplication: 'Integrasi analitik Woodbury atas θ_it pada Opsi 3 mengurangi autokorelasi rantai pada sampel panel padat.'
+      methodologicalImplication: 'Keduanya memanfaatkan integrasi analitik Woodbury atas θ_it; Opsi 3 menambahkan diagnostik rank-normalized R-hat & Bulk/Tail ESS (Vehtari 2021).'
     },
     {
       aspect: 'Source bias',
-      option2Value: 'Intercept α_j dengan konstrain Σ α_j = 0 (rataan aritmetika sama dengan nol)',
+      option2Value: 'Intercept α_j dengan konstrain median(α_j) = 0 & GeoMean(λ_j) = 1 (robust terhadap 1 sumber bias ekstrem)',
       option3Value: `Intercept α_j pada anchor utama (${option3.estimation.activeAnchorStrategy}) + audit lintas J+2 anchor`,
-      methodologicalImplication: 'Median-ratio consensus anchor pada Opsi 3 tidak mudah tertarik oleh satu sumber ekstrem yang bias besar.'
+      methodologicalImplication: 'Keduanya memakai median-ratio consensus anchor; Opsi 3 mengaudit perubahan peringkat di seluruh J+2 rezim anchor.'
     },
     {
       aspect: 'Error variance',
@@ -373,7 +373,6 @@ export function evaluateOption2VsOption3Methodology(params: {
   const hasSeverePanelViolationsHandledByOpt3 =
     option3.estimation.anchorSensitivity.topSourceFlipAcrossAnchors ||
     option3.estimation.flaggedResidualPairs.length > 0 ||
-    option3.datasetSummary.nEntities < 12 ||
     option3.validation.pairwiseHolmContrasts.some(
       c => c.pWildBootstrap < 0.05 && !c.significantFamilywise05
     );

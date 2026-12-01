@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS public.ced_results (
     
     -- Klasifikasi Tingkat Pengungkapan & Model AI
     disclosure_level VARCHAR(50) DEFAULT 'Rendah',
-    model_used VARCHAR(100) DEFAULT 'gemini-3.7-flash',
+    model_used VARCHAR(100) DEFAULT 'gemini-3.8-flash',
     
     -- Timestamp Audit
     created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
@@ -61,7 +61,9 @@ CREATE TABLE IF NOT EXISTS public.ced_results (
 CREATE INDEX IF NOT EXISTS idx_ced_company_year ON public.ced_results(company_code, fiscal_year);
 CREATE INDEX IF NOT EXISTS idx_ced_created_at ON public.ced_results(created_at DESC);
 
--- 2. Aktifkan Row Level Security (RLS) pada ced_results
+-- 2. Aktifkan Row Level Security (RLS) pada ced_results (hanya service_role via API Next.js)
+REVOKE ALL ON TABLE public.ced_results FROM anon, authenticated;
+GRANT ALL ON TABLE public.ced_results TO postgres, service_role;
 ALTER TABLE public.ced_results ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Public All Access" ON public.ced_results;
@@ -69,8 +71,9 @@ DROP POLICY IF EXISTS "Public Select CED Results" ON public.ced_results;
 DROP POLICY IF EXISTS "Public Insert CED Results" ON public.ced_results;
 DROP POLICY IF EXISTS "Public Update CED Results" ON public.ced_results;
 DROP POLICY IF EXISTS "Public Delete CED Results" ON public.ced_results;
+DROP POLICY IF EXISTS "Service Role Only CED Results" ON public.ced_results;
 
-CREATE POLICY "Public All Access" ON public.ced_results FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Service Role Only CED Results" ON public.ced_results FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- 3. Buat Tabel Keep-Alive Heartbeat (Mencegah Supabase Free Tier Pause / Hibernasi)
 CREATE TABLE IF NOT EXISTS public.ced_heartbeat (
@@ -80,9 +83,12 @@ CREATE TABLE IF NOT EXISTS public.ced_heartbeat (
     status TEXT DEFAULT 'active_keepalive'
 );
 
+REVOKE ALL ON TABLE public.ced_heartbeat FROM anon, authenticated;
+GRANT ALL ON TABLE public.ced_heartbeat TO postgres, service_role;
 ALTER TABLE public.ced_heartbeat ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Public Access Heartbeat" ON public.ced_heartbeat;
-CREATE POLICY "Public Access Heartbeat" ON public.ced_heartbeat FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Service Role Only Heartbeat" ON public.ced_heartbeat;
+CREATE POLICY "Service Role Only Heartbeat" ON public.ced_heartbeat FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- Insert record awal heartbeat jika belum ada
 INSERT INTO public.ced_heartbeat (id, last_ping, ping_count, status)
@@ -90,21 +96,23 @@ VALUES ('primary', NOW(), 1, 'active_keepalive')
 ON CONFLICT (id) DO UPDATE 
 SET last_ping = NOW(), ping_count = public.ced_heartbeat.ping_count + 1;
 
--- 4. Tabel Konfigurasi Opsi Aplikasi (app_settings)
+-- 4. Tabel Konfigurasi Opsi Aplikasi (app_settings) — khusus service_role
 CREATE TABLE IF NOT EXISTS public.app_settings (
     key VARCHAR(100) PRIMARY KEY,
     value TEXT NOT NULL,
     updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
 );
 
-GRANT ALL ON TABLE public.app_settings TO postgres, anon, authenticated, service_role;
+REVOKE ALL ON TABLE public.app_settings FROM anon, authenticated;
+GRANT ALL ON TABLE public.app_settings TO postgres, service_role;
 
 ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Public Access App Settings" ON public.app_settings;
-CREATE POLICY "Public Access App Settings" ON public.app_settings FOR ALL TO anon, authenticated, service_role USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Service Role Only App Settings" ON public.app_settings;
+CREATE POLICY "Service Role Only App Settings" ON public.app_settings FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 INSERT INTO public.app_settings (key, value)
-VALUES ('active_gemini_model', 'gemini-3.7-flash')
+VALUES ('active_gemini_model', 'gemini-3.8-flash')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 
 -- 5. Function RPC Keepalive (dipanggil pg_cron, Vercel Cron, dan GitHub Actions)
@@ -126,7 +134,8 @@ BEGIN
 END;
 $$;
 
-GRANT EXECUTE ON FUNCTION public.keepalive_ping() TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.keepalive_ping() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.keepalive_ping() TO service_role;
 
 -- 6. Jadwal pg_cron otomatis setiap 6 jam (tetap berjalan walau web/dashboard tidak dibuka)
 DO $$
@@ -163,11 +172,10 @@ ALTER TABLE public.app_users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_app_users_username ON public.app_users(username);
 
-GRANT ALL ON TABLE public.app_users TO postgres, anon, authenticated, service_role;
+REVOKE ALL ON TABLE public.app_users FROM anon, authenticated;
+GRANT ALL ON TABLE public.app_users TO postgres, service_role;
 
 ALTER TABLE public.app_users ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "App Server Access Users" ON public.app_users;
-CREATE POLICY "App Server Access Users" ON public.app_users FOR ALL TO anon, authenticated, service_role USING (true) WITH CHECK (true);
-
--- Catatan: Jika Anda mengalami kendala RLS policy saat pendaftaran, nonaktifkan RLS dengan perintah:
--- ALTER TABLE public.app_users DISABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Service Role Only App Users" ON public.app_users;
+CREATE POLICY "Service Role Only App Users" ON public.app_users FOR ALL TO service_role USING (true) WITH CHECK (true);

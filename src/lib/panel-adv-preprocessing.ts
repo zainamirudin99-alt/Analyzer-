@@ -14,15 +14,10 @@ import {
   MeasurementSource,
   PanelDataset
 } from './panel-adv-types';
+import { parseLocalizedNumber } from './number-parser';
 
 function numOrNull(raw: unknown): number | null {
-  if (raw === null || raw === undefined || raw === '') return null;
-  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
-  const cleaned = String(raw).trim().replace(/,/g, '');
-  if (!cleaned || cleaned === '.' || cleaned === '-' || cleaned.toLowerCase() === 'na' || cleaned.toLowerCase() === 'null') {
-    return null;
-  }
-  const n = Number(cleaned);
+  const n = parseLocalizedNumber(raw);
   return Number.isFinite(n) ? n : null;
 }
 

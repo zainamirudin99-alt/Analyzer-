@@ -120,9 +120,9 @@ describe('Fase P3: Mesin Estimasi Dasar (CEM, FEM, REM) & Summary Stats (xtsum)'
 
       expect(content).toContain('step8ActiveModel');
       expect(content).toContain('formatStataRegTable');
-      expect(content).toContain('CEM (Pooled OLS)');
-      expect(content).toContain('FEM (Fixed Effects)');
-      expect(content).toContain('REM (Random Effects)');
+      expect(content).toContain('CEM (Pooled OLS');
+      expect(content).toContain('FEM (Fixed Effects');
+      expect(content).toContain('REM (Random Effects');
     });
   });
 });

@@ -1,59 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import * as XLSX from 'xlsx';
-import {
-  isAllowedGoogleRedirectHost,
-  parseMsmaGoogleSheetsUrl
-} from '@/features/multi-source-accuracy/utils/gsheet-url';
+import { parseMsmaGoogleSheetsUrl } from '@/features/multi-source-accuracy/utils/gsheet-url';
+import { safeFetchGoogleUrl } from '@/lib/google-sheets';
+import { readResponseBufferWithLimit } from '@/lib/url-guard';
+import { validateFileSignature } from '@/lib/file-signature';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
 
 const MAX_SPREADSHEET_BYTES = 10 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15000;
-const MAX_REDIRECT_HOPS = 5;
-
-function hasValidXlsxSignature(buf: Buffer): boolean {
-  if (buf.length < 4) return false;
-  // Standard ZIP / OOXML magic bytes PK\x03\x04
-  return buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
-}
-
-async function safeFetchGoogleWorkbook(initialUrl: string, signal: AbortSignal): Promise<Response> {
-  let currentUrl = initialUrl;
-
-  for (let hop = 0; hop < MAX_REDIRECT_HOPS; hop++) {
-    const res = await fetch(currentUrl, {
-      method: 'GET',
-      headers: {
-        'User-Agent': 'CED-Analyzer-MSMA/1.0 (Multi-Sheet-Importer)'
-      },
-      signal,
-      redirect: 'manual'
-    });
-
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get('location');
-      if (!location) {
-        throw new Error('Redirect Google Sheets tidak menyertakan alamat tujuan.');
-      }
-      const nextParsed = new URL(location, currentUrl);
-      if (nextParsed.protocol !== 'https:' || !isAllowedGoogleRedirectHost(nextParsed.hostname)) {
-        throw new Error(`Redirect ke host "${nextParsed.hostname}" ditolak demi perlindungan anti-SSRF.`);
-      }
-      if (nextParsed.hostname.toLowerCase() === 'accounts.google.com') {
-        throw new Error('AUTH_REQUIRED');
-      }
-      currentUrl = nextParsed.toString();
-      continue;
-    }
-
-    return res;
-  }
-
-  throw new Error('Terlalu banyak pengalihan (redirect) saat mengakses Google Sheets.');
-}
 
 export async function POST(req: NextRequest) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
   try {
     const body = await req.json().catch(() => ({}));
     const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
@@ -66,14 +27,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
-    let response: Response;
+    let fetched: { response?: Response; authRequired?: boolean; error?: string };
     try {
-      response = await safeFetchGoogleWorkbook(parsed.multiSheetExportUrl, controller.signal);
+      fetched = await safeFetchGoogleUrl(
+        parsed.multiSheetExportUrl,
+        controller.signal,
+        'CED-Analyzer-MSMA/1.0 (Multi-Sheet-Importer)'
+      );
     } catch (err: unknown) {
-      clearTimeout(timer);
       if (err instanceof Error && err.name === 'AbortError') {
         return NextResponse.json(
           {
@@ -83,16 +44,6 @@ export async function POST(req: NextRequest) {
           { status: 408 }
         );
       }
-      if (err instanceof Error && err.message === 'AUTH_REQUIRED') {
-        return NextResponse.json(
-          {
-            success: false,
-            error:
-              'Akses Google Sheets masih bersifat privat. Ubah pengaturan berbagi ke "Anyone with the link (Viewer)" atau unduh sebagai .xlsx lalu unggah pada tab Excel.'
-          },
-          { status: 403 }
-        );
-      }
       return NextResponse.json(
         {
           success: false,
@@ -100,10 +51,27 @@ export async function POST(req: NextRequest) {
         },
         { status: 400 }
       );
-    } finally {
-      clearTimeout(timer);
     }
 
+    if (fetched.authRequired) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Akses Google Sheets masih bersifat privat. Ubah pengaturan berbagi ke "Anyone with the link (Viewer)" atau unduh sebagai .xlsx lalu unggah pada tab Excel.'
+        },
+        { status: 403 }
+      );
+    }
+
+    if (fetched.error || !fetched.response) {
+      return NextResponse.json(
+        { success: false, error: fetched.error || 'Gagal mengakses tautan Google Sheets.' },
+        { status: 400 }
+      );
+    }
+
+    const response = fetched.response;
     if (response.status === 401 || response.status === 403) {
       return NextResponse.json(
         {
@@ -125,34 +93,30 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const contentLengthHeader = response.headers.get('content-length');
-    if (contentLengthHeader && Number.parseInt(contentLengthHeader, 10) > MAX_SPREADSHEET_BYTES) {
+    const readRes = await readResponseBufferWithLimit(response, MAX_SPREADSHEET_BYTES);
+    if (!readRes.ok || !readRes.buffer) {
       return NextResponse.json(
-        { success: false, error: 'Ukuran Google Sheets melebihi batas 10 MB.' },
+        { success: false, error: readRes.error || 'Ukuran Google Sheets melebihi batas 10 MB.' },
         { status: 413 }
       );
     }
 
-    const arrayBuf = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuf);
+    const buffer = readRes.buffer;
     if (buffer.length === 0) {
       return NextResponse.json(
         { success: false, error: 'Berkas hasil unduhan Google Sheets kosong (0 byte).' },
         { status: 400 }
       );
     }
-    if (buffer.length > MAX_SPREADSHEET_BYTES) {
-      return NextResponse.json(
-        { success: false, error: 'Ukuran Google Sheets melebihi batas 10 MB.' },
-        { status: 413 }
-      );
-    }
-    if (!hasValidXlsxSignature(buffer)) {
+
+    const sig = validateFileSignature(buffer);
+    if (!sig.isValid || sig.format !== 'xlsx') {
       return NextResponse.json(
         {
           success: false,
           error:
-            'Respon Google bukan berkas spreadsheet .xlsx (kemungkinan tautan masih privat / meminta login Google). Aktifkan akses "Anyone with the link (Viewer)" lalu coba lagi.'
+            sig.error ||
+            'Respon Google bukan berkas spreadsheet .xlsx yang sah (kemungkinan tautan masih privat atau mengandung makro terlarang). Aktifkan akses "Anyone with the link (Viewer)" lalu coba lagi.'
         },
         { status: 400 }
       );
@@ -180,6 +144,15 @@ export async function POST(req: NextRequest) {
       }
     });
   } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Unduhan Google Sheets melebihi batas waktu 15 detik.'
+        },
+        { status: 408 }
+      );
+    }
     return NextResponse.json(
       {
         success: false,
@@ -187,5 +160,7 @@ export async function POST(req: NextRequest) {
       },
       { status: 500 }
     );
+  } finally {
+    clearTimeout(timer);
   }
 }

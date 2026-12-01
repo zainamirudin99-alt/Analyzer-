@@ -5,6 +5,7 @@
 // ============================================================
 
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { validateExternalHttpsUrl } from './url-guard';
 
 const defaultSupabaseUrl =
   process.env.NEXT_PUBLIC_SUPABASE_URL ||
@@ -26,6 +27,9 @@ const defaultSupabaseServiceKey =
   '';
 
 export const isSupabaseConfigured = Boolean(defaultSupabaseUrl && defaultSupabaseAnonKey);
+export const isSupabaseServerConfigured = Boolean(
+  defaultSupabaseUrl && (defaultSupabaseServiceKey || defaultSupabaseAnonKey)
+);
 
 // Public Client (untuk fetch di client / browser)
 export const supabase = isSupabaseConfigured
@@ -44,22 +48,41 @@ export function extractSupabaseCredentials(req?: RequestWithHeaders | null): { u
   let isCustom = false;
 
   if (req && req.headers && typeof req.headers.get === 'function') {
-    const headerUrl = req.headers.get('x-supabase-url');
-    const headerServiceKey = req.headers.get('x-supabase-service-key');
-    const headerAnonKey = req.headers.get('x-supabase-key') || req.headers.get('x-supabase-anon-key');
-    
-    if (headerUrl) {
-      url = headerUrl.trim();
+    const rawHeaderUrl = (req.headers.get('x-supabase-url') || '').trim();
+    const headerServiceKey = (req.headers.get('x-supabase-service-key') || '').trim();
+    const headerAnonKey = (req.headers.get('x-supabase-key') || req.headers.get('x-supabase-anon-key') || '').trim();
+
+    if (rawHeaderUrl) {
+      const normalizedDefault = defaultSupabaseUrl.trim().replace(/\/+$/, '');
+      const check = validateExternalHttpsUrl(rawHeaderUrl, {
+        allowSubdomainOf: ['supabase.co', 'supabase.in']
+      });
+      if (!check.valid || !check.normalized) {
+        // Tolak URL kustom tidak valid / SSRF — jangan pernah teruskan kunci server
+        return { url: '', key: '', isCustom: true };
+      }
+
+      if (check.normalized !== normalizedDefault) {
+        // Koneksi ke proyek Supabase kustom: WAJIB membawa kunci milik pengguna sendiri.
+        // DILARANG keras memasangkan SUPABASE_SERVICE_ROLE_KEY server ke URL kustom (mencegah eksfiltrasi kunci).
+        const userSuppliedKey = headerServiceKey || headerAnonKey;
+        if (!userSuppliedKey) {
+          return { url: '', key: '', isCustom: true };
+        }
+        return { url: check.normalized, key: userSuppliedKey, isCustom: true };
+      }
+
+      url = check.normalized;
       isCustom = true;
     }
 
-    // Jika server sudah memiliki SERVICE_ROLE / SUPABASE_SERVICE_ROLE_KEY,
-    // jangan turunkan ke anon key browser (agar RLS PostgreSQL tidak memblokir query user & settings).
+    // Untuk proyek Supabase yang sama dengan server: gunakan headerServiceKey jika diberikan,
+    // atau headerAnonKey hanya jika server tidak punya service key.
     if (headerServiceKey) {
-      key = headerServiceKey.trim();
+      key = headerServiceKey;
       isCustom = true;
     } else if (!defaultSupabaseServiceKey && headerAnonKey) {
-      key = headerAnonKey.trim();
+      key = headerAnonKey;
       isCustom = true;
     }
   }

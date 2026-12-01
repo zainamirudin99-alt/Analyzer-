@@ -26,7 +26,7 @@ export async function POST(req: NextRequest) {
       token,
       user: { id: user.id, username: user.username }
     });
-    const { response } = await attachSessionCookie(res, user);
+    const { response } = await attachSessionCookie(res, user, token);
     return response;
   } catch (err) {
     return authErrorResponse(err);

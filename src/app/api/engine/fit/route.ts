@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { runStatisticalRegression, OLSFitInput } from '../../../../lib/regression-engine';
+import { runStatisticalRegression } from '../../../../lib/regression-engine';
+import { runStepwiseVariableSelection } from '../../../../lib/regression-spss-compatibility';
+import { validateRegressionConfig } from '../../../../lib/regression-validator';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -13,12 +15,16 @@ export async function POST(req: NextRequest) {
     const isTimeSeries = Boolean(body.isTimeSeries ?? body.is_time_series);
     const timeCol = body.timeCol || body.time_col;
     const frequency = body.frequency;
-    const alpha = body.alpha ? Number(body.alpha) : 0.05;
-    const ciLevel = body.ciLevel ? Number(body.ciLevel) : 0.95;
+    const alpha = body.alpha !== undefined ? Number(body.alpha) : 0.05;
+    const ciLevel = body.ciLevel !== undefined ? Number(body.ciLevel) : 0.95;
     const missingPolicy = body.missingPolicy || body.missing_policy || 'listwise';
     const refCategories = body.refCategories || body.ref_categories || {};
+    const rawEntry = String(body.entryMethod || body.entry_method || 'enter').toLowerCase();
+    const entryMethod = (['enter', 'forward', 'backward', 'stepwise'].includes(rawEntry)
+      ? rawEntry
+      : 'enter') as 'enter' | 'forward' | 'backward' | 'stepwise';
 
-    if (!rows || rows.length === 0) {
+    if (!Array.isArray(rows) || rows.length === 0) {
       return NextResponse.json(
         { success: false, error: 'Data baris (rows) wajib disertakan.' },
         { status: 400 }
@@ -30,26 +36,62 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    if (!xCols || xCols.length === 0) {
+    if (!Array.isArray(xCols) || xCols.length === 0) {
       return NextResponse.json(
         { success: false, error: 'Variabel independen xCols minimal 1 kolom.' },
         { status: 400 }
       );
     }
 
-    // Eksekusi estimasi regresi OLS & diagnostik asumsi
-    const result = runStatisticalRegression({
-      rows,
+    // Penegakan Invarian I1–I6 di sisi server sebelum estimasi OLS
+    const validation = validateRegressionConfig(rows, {
       yCol,
       xCols,
-      isTimeSeries: Boolean(isTimeSeries),
+      isTimeSeries,
       timeCol,
       frequency,
-      alpha: alpha ? Number(alpha) : 0.05,
-      ciLevel,
-      missingPolicy,
-      refCategories
+      alpha,
+      missingPolicy
     });
+    if (!validation.isValid) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: validation.errors.join(' '),
+          validationErrors: validation.errors
+        },
+        { status: 400 }
+      );
+    }
+
+    // Eksekusi estimasi regresi OLS (Enter / Forward / Backward / Stepwise) & diagnostik asumsi
+    let result;
+    if (entryMethod !== 'enter' && xCols.length > 1) {
+      const stepwise = runStepwiseVariableSelection({
+        rows,
+        yCol,
+        candidateXCols: xCols,
+        method: entryMethod,
+        alpha,
+        ciLevel,
+        isTimeSeries,
+        timeCol
+      });
+      result = stepwise.finalFit;
+    } else {
+      result = runStatisticalRegression({
+        rows,
+        yCol,
+        xCols,
+        isTimeSeries,
+        timeCol,
+        frequency,
+        alpha,
+        ciLevel,
+        missingPolicy,
+        refCategories
+      });
+    }
 
     return NextResponse.json({
       success: true,

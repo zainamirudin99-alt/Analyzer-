@@ -526,7 +526,9 @@ export const PanelMethodologyComparisonPanel: React.FC = () => {
                 {opt2OnlyResult.ranking.ranks.map(r => (
                   <tr key={r.sourceId} style={{ borderBottom: '1px solid var(--border)' }}>
                     <td style={{ padding: '8px', fontWeight: 800 }}>#{r.rank}</td>
-                    <td style={{ padding: '8px', fontWeight: 700 }}>{r.sourceName} ({r.sourceLabel})</td>
+                    <td style={{ padding: '8px', fontWeight: 700 }}>
+                      {r.sourceLabel.includes(r.sourceName) ? r.sourceLabel : `${r.sourceName} (${r.sourceLabel})`}
+                    </td>
                     <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace' }}>{r.totalLatentRmse.toFixed(4)}</td>
                     <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace' }}>{r.errorSd.toFixed(4)}</td>
                     <td style={{ padding: '8px', textAlign: 'right', fontWeight: 700 }}>{(r.posteriorProbBest * 100).toFixed(1)}%</td>
@@ -563,7 +565,9 @@ export const PanelMethodologyComparisonPanel: React.FC = () => {
                 {opt3OnlyResult.ranking.rows.map(r => (
                   <tr key={r.sourceId} style={{ borderBottom: '1px solid var(--border)' }}>
                     <td style={{ padding: '8px', fontWeight: 800 }}>#{r.rank}</td>
-                    <td style={{ padding: '8px', fontWeight: 700 }}>{r.sourceName} ({r.sourceLabel})</td>
+                    <td style={{ padding: '8px', fontWeight: 700 }}>
+                      {r.sourceLabel.includes(r.sourceName) ? r.sourceLabel : `${r.sourceName} (${r.sourceLabel})`}
+                    </td>
                     <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace' }}>{r.anchorTotalRmse.toFixed(4)}</td>
                     <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace', color: 'var(--primary)', fontWeight: 700 }}>{r.scaleAdjustedNoiseRatio.toFixed(4)}</td>
                     <td style={{ padding: '8px', textAlign: 'right', fontWeight: 700 }}>{(r.probRank1 * 100).toFixed(1)}%</td>

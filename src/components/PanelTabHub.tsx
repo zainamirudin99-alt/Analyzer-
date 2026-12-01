@@ -1,12 +1,35 @@
 'use client';
 
 import React, { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { Layers, Activity, ShieldCheck, Sparkles, LayoutGrid } from 'lucide-react';
-import { PanelTab } from './PanelTab';
-import { PanelAccuracyTab } from './PanelAccuracyTab';
-import { PanelAdvancedAccuracyTab } from './PanelAdvancedAccuracyTab';
-import { PanelMethodologyComparisonPanel } from './PanelMethodologyComparisonPanel';
-import { MultiSourceAccuracyTab } from '@/features/multi-source-accuracy/components/MultiSourceAccuracyTab';
+
+const PanelOptionLoading = () => (
+  <div className="card" style={{ padding: '24px', color: 'var(--text-secondary)', fontSize: '13.5px' }}>
+    Memuat modul ekonometrika panel...
+  </div>
+);
+
+const PanelTab = dynamic(() => import('./PanelTab').then(m => m.PanelTab), {
+  ssr: false,
+  loading: PanelOptionLoading
+});
+const PanelAccuracyTab = dynamic(() => import('./PanelAccuracyTab').then(m => m.PanelAccuracyTab), {
+  ssr: false,
+  loading: PanelOptionLoading
+});
+const PanelAdvancedAccuracyTab = dynamic(
+  () => import('./PanelAdvancedAccuracyTab').then(m => m.PanelAdvancedAccuracyTab),
+  { ssr: false, loading: PanelOptionLoading }
+);
+const PanelMethodologyComparisonPanel = dynamic(
+  () => import('./PanelMethodologyComparisonPanel').then(m => m.PanelMethodologyComparisonPanel),
+  { ssr: false, loading: PanelOptionLoading }
+);
+const MultiSourceAccuracyTab = dynamic(
+  () => import('@/features/multi-source-accuracy/components/MultiSourceAccuracyTab').then(m => m.MultiSourceAccuracyTab),
+  { ssr: false, loading: PanelOptionLoading }
+);
 
 /**
  * Hub selector inside menu "Regresi Data Panel Stata".

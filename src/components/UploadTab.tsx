@@ -753,11 +753,13 @@ export const UploadTab: FC<UploadTabProps> = ({ onSuccessAnalysis, onNavigateToR
     if (!extractedData?.text) return;
     const element = document.createElement('a');
     const file = new Blob([extractedData.text], { type: 'text/plain;charset=utf-8' });
-    element.href = URL.createObjectURL(file);
+    const objectUrl = URL.createObjectURL(file);
+    element.href = objectUrl;
     element.download = `${companyCode || 'extract'}_${fiscalYear || 'CED'}_text.txt`;
     document.body.appendChild(element);
     element.click();
     document.body.removeChild(element);
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   };
 
   // Salin Seluruh Teks TXT

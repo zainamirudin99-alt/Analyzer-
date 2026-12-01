@@ -1,7 +1,32 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSupabaseServerClient, isSupabaseConfigured } from '../../../../lib/supabase';
+import { timingSafeEqual } from 'crypto';
+import { getSupabaseServerClient, isSupabaseServerConfigured } from '../../../../lib/supabase';
+import { getSessionFromRequest } from '../../../../lib/auth-server';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 15;
+
+async function isAuthorizedCronRequest(req: NextRequest): Promise<boolean> {
+  const configuredSecret = (process.env.CRON_SECRET || '').trim();
+  const authHeader = req.headers.get('authorization') || '';
+  if (configuredSecret) {
+    const expected = `Bearer ${configuredSecret}`;
+    const a = Buffer.from(authHeader);
+    const b = Buffer.from(expected);
+    if (a.length === b.length && timingSafeEqual(a, b)) {
+      return true;
+    }
+    // Izinkan juga pengguna terautentikasi untuk silent heartbeat browser tanpa membocorkan CRON_SECRET
+    const session = await getSessionFromRequest(req);
+    return Boolean(session);
+  }
+  if (process.env.NODE_ENV === 'production') {
+    // Fail-closed di produksi jika CRON_SECRET belum diset, kecuali sesi terautentikasi
+    const session = await getSessionFromRequest(req);
+    return Boolean(session);
+  }
+  return true;
+}
 
 /**
  * Keep-Alive Cron Endpoint untuk Mencegah Supabase Free Tier Hibernasi / Pause
@@ -10,7 +35,7 @@ export const dynamic = 'force-dynamic';
 async function executeKeepalive() {
   const timestamp = new Date().toISOString();
 
-  if (!isSupabaseConfigured) {
+  if (!isSupabaseServerConfigured) {
     return NextResponse.json({
       success: true,
       message: 'Keepalive dijalankan dalam mode lokal (Supabase belum dikonfigurasi di environment).',
@@ -88,10 +113,16 @@ async function executeKeepalive() {
   }
 }
 
-export async function GET(_req: NextRequest) {
+export async function GET(req: NextRequest) {
+  if (!(await isAuthorizedCronRequest(req))) {
+    return NextResponse.json({ success: false, error: 'Unauthorized cron request.' }, { status: 401 });
+  }
   return executeKeepalive();
 }
 
-export async function POST(_req: NextRequest) {
+export async function POST(req: NextRequest) {
+  if (!(await isAuthorizedCronRequest(req))) {
+    return NextResponse.json({ success: false, error: 'Unauthorized cron request.' }, { status: 401 });
+  }
   return executeKeepalive();
 }

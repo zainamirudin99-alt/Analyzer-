@@ -56,21 +56,24 @@ describe('Panel UI/UX Components Conformance (StataConsoleBlock, PanelStepper, P
   });
 
   it('Header and Page integrate the new Regresi Data Panel tab seamlessly (Invariant I7)', () => {
+    const drawerPath = path.resolve(__dirname, '../../src/components/NavigationDrawer.tsx');
+    const drawerContent = fs.readFileSync(drawerPath, 'utf8');
     const headerContent = fs.readFileSync(headerPath, 'utf8');
     const pageContent = fs.readFileSync(pagePath, 'utf8');
 
-    // Header has panel tab button
-    expect(headerContent).toContain("'panel'");
-    expect(headerContent).toContain('Regresi Data Panel');
+    // NavigationDrawer exposes panel tab & Header provides drawer toggle
+    expect(drawerContent).toContain("'panel'");
+    expect(drawerContent).toContain('Regresi Data Panel');
+    expect(headerContent).toContain('onToggleDrawer');
 
-    // Page mounts PanelTab
+    // Page mounts PanelTabHub
     expect(pageContent).toContain('PanelTab');
     expect(pageContent).toContain("activeTab === 'panel'");
 
     // CED menu is preserved unchanged (Invariant I7)
-    expect(headerContent).toContain('upload');
-    expect(headerContent).toContain('results');
-    expect(headerContent).toContain('guide');
+    expect(drawerContent).toContain('upload');
+    expect(drawerContent).toContain('results');
+    expect(drawerContent).toContain('guide');
     expect(pageContent).toContain('UploadTab');
   });
 });

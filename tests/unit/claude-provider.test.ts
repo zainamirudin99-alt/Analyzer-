@@ -23,35 +23,19 @@ describe('Anthropic Claude Provider Integration Tests', () => {
 
     const cat1 = CLAUDE_MODEL_CATEGORIES[0];
     expect(cat1.category).toContain('Claude Opus');
-    expect(cat1.models.map(m => m.id)).toEqual([
-      'claude-opus-5-5',
-      'claude-opus-5',
-      'claude-opus-4-5',
-      'claude-3-opus-20240229'
-    ]);
+    expect(cat1.models.map(m => m.id)).toEqual(['claude-opus-5-5', 'claude-opus-4-6']);
 
     const cat2 = CLAUDE_MODEL_CATEGORIES[1];
     expect(cat2.category).toContain('Claude Sonnet');
-    expect(cat2.models.map(m => m.id)).toEqual([
-      'claude-sonnet-5-5',
-      'claude-sonnet-5',
-      'claude-3-7-sonnet-20250219',
-      'claude-3-5-sonnet-20241022'
-    ]);
+    expect(cat2.models.map(m => m.id)).toEqual(['claude-sonnet-5-5', 'claude-sonnet-4-6']);
 
     const cat3 = CLAUDE_MODEL_CATEGORIES[2];
     expect(cat3.category).toContain('Claude Haiku');
-    expect(cat3.models.map(m => m.id)).toEqual([
-      'claude-haiku-5-5',
-      'claude-haiku-4-5',
-      'claude-3-5-haiku-20241022'
-    ]);
+    expect(cat3.models.map(m => m.id)).toEqual(['claude-haiku-5-5', 'claude-haiku-4-5']);
 
     const cat4 = CLAUDE_MODEL_CATEGORIES[3];
     expect(cat4.category).toContain('Seri Khusus / Riset');
-    expect(cat4.models.map(m => m.id)).toEqual([
-      'claude-fable-5-1'
-    ]);
+    expect(cat4.models.map(m => m.id)).toEqual(['claude-fable-5-2']);
   });
 
   it('memverifikasi konfigurasi tingkat kerja (Extended Thinking Budget)', () => {

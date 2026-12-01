@@ -11,21 +11,23 @@ jobs:
     timeout-minutes: 5
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       APP_URL: ${{ secrets.APP_URL }}
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
     steps:
-      - name: Ping Supabase RPC keepalive_ping
-        if: ${{ env.SUPABASE_URL != '' && env.SUPABASE_ANON_KEY != '' }}
+      - name: Ping Supabase RPC keepalive_ping (service_role)
+        if: ${{ env.SUPABASE_URL != '' && env.SUPABASE_SERVICE_ROLE_KEY != '' }}
         run: |
           curl --fail-with-body --silent --show-error --max-time 30 --retry 3 --retry-delay 10 \
             -X POST "$SUPABASE_URL/rest/v1/rpc/keepalive_ping" \
-            -H "apikey: $SUPABASE_ANON_KEY" \
-            -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
             -H "Content-Type: application/json" \
             -d '{}'
 
       - name: Ping deployed app keepalive endpoint
-        if: ${{ env.APP_URL != '' }}
+        if: ${{ env.APP_URL != '' && env.CRON_SECRET != '' }}
         run: |
           curl --fail-with-body --silent --show-error --max-time 60 --retry 3 --retry-delay 15 \
+            -H "Authorization: Bearer $CRON_SECRET" \
             "$APP_URL/api/cron/keepalive"

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { fetchGoogleSheetAsXlsx } from '@/lib/google-sheets';
+import { fetchGoogleSheetAsXlsx, safeFetchGoogleUrl } from '@/lib/google-sheets';
 import { parseExcelBuffer, parseRawText } from '@/lib/indicator-importer';
+import { readResponseBufferWithLimit } from '@/lib/url-guard';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -22,6 +23,13 @@ export async function POST(req: NextRequest) {
       parsedUrl = new URL(rawUrl);
     } catch {
       return NextResponse.json({ success: false, error: 'Format URL tidak valid.' }, { status: 400 });
+    }
+
+    if (parsedUrl.protocol !== 'https:') {
+      return NextResponse.json(
+        { success: false, error: 'Protokol URL wajib https://.' },
+        { status: 400 }
+      );
     }
 
     const host = parsedUrl.hostname.toLowerCase();
@@ -74,16 +82,31 @@ export async function POST(req: NextRequest) {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 12000);
 
-      const docRes = await fetch(exportUrl, {
-        method: 'GET',
-        headers: { 'User-Agent': 'CED-Analyzer-Bot/1.0' },
-        signal: controller.signal
-      }).catch(err => {
+      let fetchOutcome: Awaited<ReturnType<typeof safeFetchGoogleUrl>>;
+      try {
+        fetchOutcome = await safeFetchGoogleUrl(exportUrl, controller.signal, 'CED-Analyzer-Bot/1.0');
+      } finally {
         clearTimeout(timeoutId);
-        throw err;
-      });
-      clearTimeout(timeoutId);
+      }
 
+      if (fetchOutcome.authRequired) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Dokumen Google Docs bersifat privat atau terbatas.',
+            statusNote: 'Pastikan dokumen diatur ke "Anyone with the link can view", atau gunakan opsi Unggah File / Salin-Tempel Teks.'
+          },
+          { status: 400 }
+        );
+      }
+      if (fetchOutcome.error || !fetchOutcome.response) {
+        return NextResponse.json(
+          { success: false, error: fetchOutcome.error || 'Gagal mengunduh Google Docs.' },
+          { status: 400 }
+        );
+      }
+
+      const docRes = fetchOutcome.response;
       if (docRes.status === 401 || docRes.status === 403 || docRes.url.includes('accounts.google.com/ServiceLogin')) {
         return NextResponse.json(
           {
@@ -102,7 +125,11 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const text = await docRes.text();
+      const readRes = await readResponseBufferWithLimit(docRes, 5 * 1024 * 1024);
+      if (!readRes.ok) {
+        return NextResponse.json({ success: false, error: readRes.error }, { status: 413 });
+      }
+      const text = readRes.buffer.toString('utf-8');
       const indicators = parseRawText(text);
 
       if (indicators.length === 0) {

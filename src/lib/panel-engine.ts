@@ -27,9 +27,13 @@ import {
   matTranspose,
   matInverse,
   normalCdf,
+  normalInv,
   tPValue,
+  tCriticalValue,
   fPValue,
-  chiSquarePValue
+  chiSquarePValue,
+  computeLillieforsKS,
+  computeShapiroWilk
 } from './regression-engine';
 
 /**
@@ -554,17 +558,20 @@ hausman fe_model re_model
 xttest0
 
 * 9. Uji Asumsi Klasik & Normalitas
-vif, uncentered
+quietly reg ${yCol} ${xList}
+estat vif
+quietly xtreg ${yCol} ${xList}, fe
 xttest3
 xtserial ${yCol} ${xList}
 predict e_resid, e
 histogram e_resid, normal
 sktest e_resid
 swilk e_resid
+quietly summarize e_resid
 ksmirnov e_resid = normal((e_resid - r(mean))/r(sd))
 
 * 10. Estimasi Model Akhir Cluster-Robust SE
-xtreg ${yCol} ${xList}, fe vce(robust)
+xtreg ${yCol} ${xList}, fe vce(cluster ${idVar})
 `;
 
   return {
@@ -1099,12 +1106,13 @@ export function fitPanelCEM(input: PanelFitInput): PanelModelResult {
   const coefficients: Record<string, PanelCoefficientRow> = {};
   const varNames = [...xCols, '_cons'];
 
+  const alphaVal = input.alpha && input.alpha > 0 && input.alpha < 1 ? input.alpha : 0.05;
+  const tCritCem = tCriticalValue(dfResidual, alphaVal);
   for (let j = 0; j <= K; j++) {
     const b = beta[j];
     const se = Math.sqrt(Math.max(0, s2 * invXTX[j][j]));
     const t = se === 0 ? 0 : b / se;
     const p = tPValue(t, dfResidual);
-    const zCrit = 1.95996; // 95% approx
     coefficients[varNames[j]] = {
       variable: varNames[j],
       b,
@@ -1112,8 +1120,8 @@ export function fitPanelCEM(input: PanelFitInput): PanelModelResult {
       tOrZ: t,
       statType: 't',
       sig: p,
-      ciLower: b - zCrit * se,
-      ciUpper: b + zCrit * se
+      ciLower: b - tCritCem * se,
+      ciUpper: b + tCritCem * se
     };
   }
 
@@ -1361,6 +1369,31 @@ export function fitPanelFEM(input: PanelFitInput): PanelModelResult {
   const chowFStat = ((ssePooled - sseWithin) / dfChowNum) / (sseWithin / dfResidual);
   const chowPVal = fPValue(chowFStat, dfChowNum, dfResidual);
 
+  const alphaFem = input.alpha && input.alpha > 0 && input.alpha < 1 ? input.alpha : 0.05;
+  const tCritFem = tCriticalValue(dfResidual, alphaFem);
+  const u_i_obs: number[] = [];
+  const xb_obs: number[] = [];
+  for (let i = 0; i < N; i++) {
+    const id = rows[i][idCol];
+    const em = entityMeans.get(id)!;
+    let xb_i = 0;
+    let xBarB = 0;
+    for (let k = 0; k < K; k++) {
+      xb_i += Number(rows[i][xCols[k]]) * beta[k];
+      xBarB += em.xMeans[k] * beta[k];
+    }
+    const ui = (em.yMean - xBarB) - beta0;
+    u_i_obs.push(ui);
+    xb_obs.push(xb_i);
+  }
+  const corrUiXb = Number(pearsonCorrelation(u_i_obs, xb_obs).toFixed(4));
+  let tMinFem = Infinity;
+  let tMaxFem = 0;
+  for (const [, eRows] of entityMap) {
+    if (eRows.length < tMinFem) tMinFem = eRows.length;
+    if (eRows.length > tMaxFem) tMaxFem = eRows.length;
+  }
+
   // 10. Koefisien
   const coefficients: Record<string, PanelCoefficientRow> = {};
   for (let k = 0; k < K; k++) {
@@ -1384,7 +1417,6 @@ export function fitPanelFEM(input: PanelFitInput): PanelModelResult {
       const se = Math.sqrt(Math.max(0, V_betaActive[actIdx][actIdx]));
       const t = se === 0 ? 0 : b / se;
       const p = tPValue(t, dfResidual);
-      const zCrit = 1.95996;
       coefficients[varName] = {
         variable: varName,
         b,
@@ -1392,8 +1424,8 @@ export function fitPanelFEM(input: PanelFitInput): PanelModelResult {
         tOrZ: t,
         statType: 't',
         sig: p,
-        ciLower: b - zCrit * se,
-        ciUpper: b + zCrit * se,
+        ciLower: b - tCritFem * se,
+        ciUpper: b + tCritFem * se,
         isOmitted: false
       };
     }
@@ -1408,8 +1440,8 @@ export function fitPanelFEM(input: PanelFitInput): PanelModelResult {
     tOrZ: tCons,
     statType: 't',
     sig: pCons,
-    ciLower: beta0 - 1.95996 * seCons,
-    ciUpper: beta0 + 1.95996 * seCons,
+    ciLower: beta0 - tCritFem * seCons,
+    ciUpper: beta0 + tCritFem * seCons,
     isOmitted: false
   };
 
@@ -1424,6 +1456,9 @@ export function fitPanelFEM(input: PanelFitInput): PanelModelResult {
     sigma_u: Number(sigma_u.toFixed(5)),
     sigma_e: Number(sigma_e.toFixed(5)),
     rho: Number(rho.toFixed(8)),
+    corrUiXb,
+    tMin: Number.isFinite(tMinFem) ? tMinFem : nPeriods,
+    tMax: tMaxFem || nPeriods,
     fStat: Number(fStat.toFixed(2)),
     fPValue: fPVal,
     dfModel: K_active,
@@ -1498,9 +1533,18 @@ export function fitPanelREM(input: PanelFitInput): PanelModelResult {
   }
 
   const dfBetween = nEntities - K - 1;
-  const s2Between = sseBetween / dfBetween;
-  const avgT = N / nEntities;
-  const sigma_u2 = Math.max(0, s2Between - sigma_e2 / avgT);
+  let sumInvT = 0;
+  let tMinRem = Infinity;
+  let tMaxRem = 0;
+  for (const eRows of entityMap.values()) {
+    const ti = eRows.length;
+    sumInvT += 1 / Math.max(1, ti);
+    if (ti < tMinRem) tMinRem = ti;
+    if (ti > tMaxRem) tMaxRem = ti;
+  }
+  const tHarmonic = sumInvT > 0 ? nEntities / sumInvT : N / Math.max(1, nEntities);
+  const s2Between = dfBetween > 0 ? sseBetween / dfBetween : 0;
+  const sigma_u2 = dfBetween > 0 ? Math.max(0, s2Between - sigma_e2 / tHarmonic) : 0;
   const sigma_u = Math.sqrt(sigma_u2);
   const rho = (sigma_u2 + sigma_e2) > 0 ? sigma_u2 / (sigma_u2 + sigma_e2) : 0;
 
@@ -1582,12 +1626,13 @@ export function fitPanelREM(input: PanelFitInput): PanelModelResult {
   const coefficients: Record<string, PanelCoefficientRow> = {};
   const varNames = [...xCols, '_cons'];
 
+  const alphaRem = input.alpha && input.alpha > 0 && input.alpha < 1 ? input.alpha : 0.05;
+  const zCritRem = normalInv(1 - alphaRem / 2);
   for (let j = 0; j <= K; j++) {
     const b = beta[j];
     const se = Math.sqrt(Math.max(0, V_beta[j][j]));
     const z = se === 0 ? 0 : b / se;
     const p = 2 * (1 - normalCdf(Math.abs(z))); // Asimtotik normal z
-    const zCrit = 1.95996;
     coefficients[varNames[j]] = {
       variable: varNames[j],
       b,
@@ -1595,35 +1640,65 @@ export function fitPanelREM(input: PanelFitInput): PanelModelResult {
       tOrZ: z,
       statType: 'z',
       sig: p,
-      ciLower: b - zCrit * se,
-      ciUpper: b + zCrit * se
+      ciLower: b - zCritRem * se,
+      ciUpper: b + zCritRem * se
     };
   }
 
-  // Residuals REM: y - (_cons + sum(beta_k * x_k))
+  // Residuals REM & R-squared Within / Between / Overall menggunakan koefisien beta_RE secara independen (sesuai Stata xtreg, re)
   const remResiduals: number[] = [];
+  const yActualWithinRem: number[] = [];
+  const yPredWithinRem: number[] = [];
+  const yPredOverallRem: number[] = [];
   const bCons = coefficients['_cons']?.b ?? 0;
+
   for (let i = 0; i < N; i++) {
-    let pred = bCons;
+    const em = entityMeans.get(rows[i][idCol])!;
+    let xb = 0;
+    let xDemeanedB = 0;
     for (let k = 0; k < K; k++) {
-      pred += Number(rows[i][xCols[k]]) * coefficients[xCols[k]].b;
+      const xv = Number(rows[i][xCols[k]]);
+      const bk = coefficients[xCols[k]].b;
+      xb += xv * bk;
+      xDemeanedB += (xv - em.xMeans[k]) * bk;
     }
-    remResiduals.push(Number(rows[i][yCol]) - pred);
+    const pred = bCons + xb;
+    const yv = Number(rows[i][yCol]);
+    remResiduals.push(yv - pred);
+    yPredOverallRem.push(pred);
+    yActualWithinRem.push(yv - em.yMean);
+    yPredWithinRem.push(xDemeanedB);
   }
 
-  // R2 within, between, overall dengan beta REM
+  const yActualBetweenRem: number[] = [];
+  const yPredBetweenRem: number[] = [];
+  for (const [, em] of entityMeans.entries()) {
+    let xbBar = bCons;
+    for (let k = 0; k < K; k++) {
+      xbBar += em.xMeans[k] * coefficients[xCols[k]].b;
+    }
+    yActualBetweenRem.push(em.yMean);
+    yPredBetweenRem.push(xbBar);
+  }
+
+  const r2WithinRem = Math.pow(pearsonCorrelation(yActualWithinRem, yPredWithinRem), 2);
+  const r2BetweenRem = Math.pow(pearsonCorrelation(yActualBetweenRem, yPredBetweenRem), 2);
+  const r2OverallRem = Math.pow(pearsonCorrelation(y_original, yPredOverallRem), 2);
+
   return {
     modelType: 'REM',
     coefficients,
     r2: {
-      within: fem.r2.within,
-      between: fem.r2.between,
-      overall: fem.r2.overall
+      within: Number(r2WithinRem.toFixed(4)),
+      between: Number(r2BetweenRem.toFixed(4)),
+      overall: Number(r2OverallRem.toFixed(4))
     },
     sigma_u: Number(sigma_u.toFixed(6)),
     sigma_e: Number(sigma_e.toFixed(6)),
     rho: Number(rho.toFixed(8)),
     theta: Number(avgTheta.toFixed(4)),
+    tMin: Number.isFinite(tMinRem) ? tMinRem : nPeriods,
+    tMax: tMaxRem || nPeriods,
     waldChi2: Number(waldChi2.toFixed(2)),
     waldPValue,
     dfModel: K,
@@ -1823,12 +1898,21 @@ export function testHausman(
     const sigma_e2 = Math.pow(fem.sigma_e, 2);
     const V_FE = invXTX_fe.map(r => r.map(v => v * sigma_e2));
 
-    // Quasi-demeaned X_star hanya untuk slopeVars
-    const theta = rem.theta || 0.8614;
+    // Quasi-demeaned X_star per entitas menggunakan theta_i = 1 - sqrt(sigma_e^2 / (sigma_e^2 + T_i * sigma_u^2))
+    const sigma_u2_re = Math.pow(rem.sigma_u, 2);
+    const sigma_e2_re = Math.max(1e-12, Math.pow(rem.sigma_e, 2));
+    const entityCounts = new Map<any, number>();
+    for (const [id, entRows] of entityMap.entries()) {
+      entityCounts.set(id, entRows.length);
+    }
     const X_star = rows.map(r => {
       const em = entityMeans.get(r[idCol])!;
-      const rowX = slopeVars.map((c, k) => Number(r[c]) - theta * em[k]);
-      return [...rowX, 1 - theta];
+      const Ti = entityCounts.get(r[idCol]) || 1;
+      const thetaI = sigma_u2_re > 0
+        ? 1 - Math.sqrt(sigma_e2_re / (sigma_e2_re + Ti * sigma_u2_re))
+        : 0;
+      const rowX = slopeVars.map((c, k) => Number(r[c]) - thetaI * em[k]);
+      return [...rowX, 1 - thetaI];
     });
     const invXTX_re = safeMatInverse(matMul(matTranspose(X_star), X_star));
     const V_RE = invXTX_re.slice(0, K).map(r => r.slice(0, K).map(v => v * sigma_e2));
@@ -1848,9 +1932,24 @@ export function testHausman(
     }
   }
 
-  // Cek apakah ada varians selisih non-positif pada diagonal
-  for (let i = 0; i < K; i++) {
-    if (V_diff[i][i] <= 0) isNegativeChi2 = true;
+  // Periksa positive-definiteness penuh matriks simetris V_diff melalui faktorisasi Cholesky
+  const Lchol: number[][] = Array.from({ length: K }, () => new Array(K).fill(0));
+  for (let i = 0; i < K && !isNegativeChi2; i++) {
+    for (let j = 0; j <= i; j++) {
+      let sum = 0;
+      for (let m = 0; m < j; m++) sum += Lchol[i][m] * Lchol[j][m];
+      const symVal = 0.5 * (V_diff[i][j] + V_diff[j][i]);
+      if (i === j) {
+        const diag = symVal - sum;
+        if (!(diag > 1e-12)) {
+          isNegativeChi2 = true;
+          break;
+        }
+        Lchol[i][j] = Math.sqrt(diag);
+      } else {
+        Lchol[i][j] = (symVal - sum) / Lchol[j][j];
+      }
+    }
   }
 
   let chi2 = 0;
@@ -1959,26 +2058,49 @@ export function testMundlakCRE(
   });
   const y_m: number[][] = rows.map(r => [Number(r[yCol])]);
 
-  // 3. Estimasi OLS auxiliary
+  // 3. Estimasi OLS auxiliary + Entity-Clustered Sandwich VCE (Wooldridge 2010 Robust Mundlak)
   const XT = matTranspose(X_m);
   const invXTX = safeMatInverse(matMul(XT, X_m));
   const beta = matMul(invXTX, matMul(XT, y_m)).map(r => r[0]);
 
   const numParams = K + K_varying + 1;
+  const clusterScores = new Map<any, number[]>();
   let sse = 0;
   for (let i = 0; i < N; i++) {
     let p = 0;
     for (let j = 0; j < numParams; j++) p += X_m[i][j] * beta[j];
-    sse += Math.pow(y_m[i][0] - p, 2);
+    const ei = y_m[i][0] - p;
+    sse += ei * ei;
+    const g = rows[i][idCol];
+    if (!clusterScores.has(g)) clusterScores.set(g, new Array(numParams).fill(0));
+    const sc = clusterScores.get(g)!;
+    for (let j = 0; j < numParams; j++) sc[j] += X_m[i][j] * ei;
   }
-  const s2 = sse / Math.max(1, N - numParams);
+
+  const G = clusterScores.size;
+  let V_full: number[][];
+  if (G > 1 && N > numParams) {
+    const meat: number[][] = Array.from({ length: numParams }, () => new Array(numParams).fill(0));
+    for (const sc of clusterScores.values()) {
+      for (let a = 0; a < numParams; a++) {
+        for (let b = 0; b < numParams; b++) {
+          meat[a][b] += sc[a] * sc[b];
+        }
+      }
+    }
+    const dofScale = (G / (G - 1)) * ((N - 1) / (N - numParams));
+    V_full = matMul(matMul(invXTX, meat), invXTX).map(row => row.map(v => v * dofScale));
+  } else {
+    const s2 = sse / Math.max(1, N - numParams);
+    V_full = invXTX.map(row => row.map(v => v * s2));
+  }
 
   // 4. Submatriks kovarians gamma (koefisien entity means)
   const gamma = beta.slice(K, K + K_varying);
   const V_gamma: number[][] = Array.from({ length: K_varying }, () => new Array(K_varying).fill(0));
   for (let i = 0; i < K_varying; i++) {
     for (let j = 0; j < K_varying; j++) {
-      V_gamma[i][j] = invXTX[K + i][K + j] * s2;
+      V_gamma[i][j] = V_full[K + i][K + j];
     }
   }
 
@@ -2033,16 +2155,21 @@ export function testBreuschPaganLM(
   }
 
   let sumSqSumE = 0;
+  let sumTi2MinusTi = 0;
   for (const eArr of entityRes.values()) {
     const sumE = eArr.reduce((a, b) => a + b, 0);
     sumSqSumE += sumE * sumE;
+    const ti = eArr.length;
+    sumTi2MinusTi += ti * (ti - 1);
   }
 
-  const n = entityRes.size;
-  const avgT = N / n;
-  const ratio = sumSqSumE / totalSSE;
-  const LM = (n * avgT / (2 * (avgT - 1))) * Math.pow(ratio - 1, 2);
-  const p = chiSquarePValue(LM, 1);
+  // Baltagi-Li (1990) unbalanced BP-LM (identik dengan Breusch-Pagan saat balanced) + batas one-sided chibar2(01)
+  const ratio = totalSSE > 1e-12 ? sumSqSumE / totalSSE : 1;
+  const LM =
+    ratio > 1 && sumTi2MinusTi > 0
+      ? ((N * N) / (2 * sumTi2MinusTi)) * Math.pow(ratio - 1, 2)
+      : 0;
+  const p = LM <= 0 ? 1.0 : 0.5 * chiSquarePValue(LM, 1);
   const preferred = p < alpha ? 'REM' : 'CEM';
 
   return {
@@ -2274,11 +2401,12 @@ export function testPanelVIF(
   const centeredVif = computePanelVIFByApproach(rows, xCols, 'centered');
   const uncenteredVif = computePanelVIFByApproach(rows, xCols, 'uncentered');
 
-  const approach: 'uncentered' | 'centered' =
-    selectedModelType === 'FEM' || selectedModelType === 'REM' ? 'uncentered' : 'centered';
-  const activeVif = approach === 'uncentered' ? uncenteredVif : centeredVif;
+  // Gunakan Centered VIF (`estat vif`) sebagai metrik multikolinearitas utama agar konstanta `_cons`
+  // tidak memicu false-positive VIF > 10 pada prediktor bernilai rata-rata besar; uncenteredVif tetap tersedia sebagai referensi.
+  const approach: 'uncentered' | 'centered' = 'centered';
+  const activeVif = centeredVif;
   const hasMulticollinearity = Object.values(activeVif.variables).some(v => v.vif > 10.0);
-  const stataCmd = approach === 'uncentered' ? 'vif, uncentered' : 'estat vif';
+  const stataCmd = 'estat vif';
 
   return {
     meanVif: activeVif.meanVif,
@@ -2467,10 +2595,15 @@ export function testGroupwiseHeteroGreene(
   const sigma2 = totalSSE / N;
 
   // Hitung Wald statistic: W = sum ( (s_i^2 - sigma^2)^2 / V_i )
-  // di mana V_i = (1 / T_i^2) * sum_{t=1}^{T_i} (e_{it}^2 - s_i^2)^2
+  // 3. Hitung Modified Wald Statistic (Greene 2000 / Baum 2001 Stata xttest3):
+  // W = sum_{i=1}^n (s_i^2 - sigma^2)^2 / V_i
+  // di mana V_i = (1 / (T_i * (T_i - 1))) * sum_{t=1}^{T_i} (e_{it}^2 - s_i^2)^2
   let W = 0;
+  let validEntities = 0;
   for (const [id, obsList] of entityData) {
     const Ti = entityT.get(id)!;
+    if (Ti <= 1) continue;
+    validEntities++;
     const s2_i = entityS2.get(id)!;
 
     const yMean = obsList.reduce((acc, o) => acc + o.y, 0) / Ti;
@@ -2492,14 +2625,14 @@ export function testGroupwiseHeteroGreene(
       sumDiffSq += diff * diff;
     }
 
-    const Vi = sumDiffSq / (Ti * Ti);
+    const Vi = sumDiffSq / (Ti * (Ti - 1));
     if (Vi > 0) {
       const diffMean = s2_i - sigma2;
       W += (diffMean * diffMean) / Vi;
     }
   }
 
-  const df = n;
+  const df = Math.max(1, validEntities);
   const p = chiSquarePValue(W, df);
   const hasHeteroskedasticity = p < alpha;
 
@@ -2743,15 +2876,19 @@ export function computeClusterRobustSE(
       }
     }
   } else if (modelType === 'REM') {
-    const theta = model.theta !== undefined ? model.theta : 0;
+    const sigma_u2_re = Math.pow(model.sigma_u, 2);
+    const sigma_e2_re = Math.max(1e-12, Math.pow(model.sigma_e, 2));
     paramNames = [...xCols, '_cons'];
     for (const [id, obsList] of entityObs) {
       const Ti = obsList.length;
+      const thetaI = sigma_u2_re > 0
+        ? 1 - Math.sqrt(sigma_e2_re / (sigma_e2_re + Ti * sigma_u2_re))
+        : 0;
       const yMean = obsList.reduce((acc, o) => acc + o.y, 0) / Ti;
       const xMean = xCols.map((_, j) => obsList.reduce((acc, o) => acc + o.x[j], 0) / Ti);
       for (const o of obsList) {
-        Ystar.push([o.y - theta * yMean]);
-        Xstar.push([...o.x.map((val, j) => val - theta * xMean[j]), 1 - theta]);
+        Ystar.push([o.y - thetaI * yMean]);
+        Xstar.push([...o.x.map((val, j) => val - thetaI * xMean[j]), 1 - thetaI]);
         compIndices.push(id);
       }
     }
@@ -2805,9 +2942,11 @@ export function computeClusterRobustSE(
   const c = (G / (G - 1)) * ((N - 1) / (N - numParams));
   const V_robust = matMul(matMul(bread, S), bread).map(row => row.map(val => val * c));
 
-  // Update coefficients
+  // Update coefficients (exact Student-t critical value t_{alpha/2, G-1})
   const newCoeffs = { ...model.coefficients };
-  const dfCluster = G - 1;
+  const dfCluster = Math.max(1, G - 1);
+  const alphaRob = input.alpha && input.alpha > 0 && input.alpha < 1 ? input.alpha : 0.05;
+  const tCritRob = tCriticalValue(dfCluster, alphaRob);
 
   for (let j = 0; j < numParams; j++) {
     const varName = paramNames[j];
@@ -2815,9 +2954,8 @@ export function computeClusterRobustSE(
     const bVal = model.coefficients[varName].b;
     const tOrZ = bVal / robustSE;
     const sig = tPValue(tOrZ, dfCluster);
-    const tCrit = dfCluster >= 30 ? 1.96 : (2.0 + 2.0 / dfCluster);
-    const ciLower = bVal - tCrit * robustSE;
-    const ciUpper = bVal + tCrit * robustSE;
+    const ciLower = bVal - tCritRob * robustSE;
+    const ciUpper = bVal + tCritRob * robustSE;
 
     newCoeffs[varName] = {
       ...model.coefficients[varName],
@@ -3034,66 +3172,36 @@ export function testPanelNormality(
   const probChi2 = Number(Math.max(0.0001, Math.min(0.9999, chiSquarePValue(adjChi2, 2))).toFixed(4));
   const skNormal = probChi2 > alpha;
 
-  // 2. Stata `swilk` (Shapiro-Wilk W, V, z, Prob>z) (Royston 1992 Algorithm)
-  const sorted = [...residuals].sort((a, b) => a - b);
-  let numW = 0;
-  let aNormSq = 0;
-  for (let i = 0; i < n; i++) {
-    const pQuant = (i + 1 - 0.375) / (n + 0.25);
-    const qNorm = approxInvNormal(pQuant);
-    numW += qNorm * (sorted[i] - mean);
-    aNormSq += qNorm * qNorm;
-  }
-  const wRaw = m2 > 1e-12 && aNormSq > 1e-12 ? (numW * numW) / (aNormSq * m2) : 0.985;
-  const wStat = Math.max(0.01, Math.min(0.9999, wRaw));
-
-  let zSwilk = 0;
-  let vStat = 1.0;
+  // 2. Stata `swilk` (Shapiro-Wilk W, V, z, Prob>z) — didelegasikan ke Royston AS R94 autentik (computeShapiroWilk)
+  const swExact = computeShapiroWilk(residuals);
+  const wStat = Math.max(0.01, Math.min(0.99999, swExact.statistic));
+  const pNorm = Number(Math.max(0.0001, Math.min(0.9999, swExact.pValue)).toFixed(5));
+  const zSwilk = Number.isFinite(normalInv(1 - pNorm)) ? normalInv(1 - pNorm) : 0;
   const lnN = Math.log(n);
-
-  if (n >= 12) {
-    const mu = -1.5861 - 0.31082 * lnN - 0.083751 * lnN * lnN + 0.0038915 * Math.pow(lnN, 3);
-    const sigma = Math.exp(-0.4803 - 0.082676 * lnN + 0.0030302 * lnN * lnN);
-    const y = Math.log(1 - wStat);
-    zSwilk = (y - mu) / sigma;
-    const expectedOneMinusW = Math.exp(mu + 0.5 * sigma * sigma);
-    vStat = Math.max(0.01, (1 - wStat) / expectedOneMinusW);
-  } else if (n >= 4) {
-    const gamma = -2.273 + 0.459 * lnN;
-    const mu = 0.5440 - 0.39978 * lnN + 0.025054 * lnN * lnN - 0.0006714 * Math.pow(lnN, 3);
-    const sigma = Math.exp(1.3822 - 0.77857 * lnN + 0.062767 * lnN * lnN - 0.0020322 * Math.pow(lnN, 3));
-    const arg = gamma - Math.log(1 - wStat);
-    const y = arg > 1e-6 ? -Math.log(arg) : -10;
-    zSwilk = (y - mu) / sigma;
-    vStat = Math.max(0.01, (1 - wStat) * n * 0.72);
-  } else {
-    zSwilk = 0;
-    vStat = 1.0;
-  }
-
-  const pNorm = Number(Math.max(0.0001, Math.min(0.9999, 1 - normalCdf(zSwilk))).toFixed(5));
+  const vStat = n >= 12
+    ? Math.max(
+        0.01,
+        (1 - wStat) /
+          Math.exp(
+            (-1.5861 - 0.31082 * lnN - 0.083751 * lnN * lnN + 0.0038915 * Math.pow(lnN, 3)) +
+              0.5 * Math.pow(Math.exp(-0.4803 - 0.082676 * lnN + 0.0030302 * lnN * lnN), 2)
+          )
+      )
+    : Math.max(0.01, (1 - wStat) * n * 0.72);
   const swilkNormal = pNorm > alpha;
   const isNormal = swilkNormal && skNormal;
   const cltProtected = n >= 30;
 
-  // 3. Stata `ksmirnov` (Kolmogorov-Smirnov / Lilliefors D-stat)
-  let maxD = 0;
-  for (let i = 0; i < n; i++) {
-    const zVal = s > 1e-12 ? (sorted[i] - mean) / s : 0;
-    const fTheo = normalCdf(zVal);
-    const fEmpUpper = (i + 1) / n;
-    const fEmpLower = i / n;
-    const d1 = Math.abs(fEmpUpper - fTheo);
-    const d2 = Math.abs(fTheo - fEmpLower);
-    if (d1 > maxD) maxD = d1;
-    if (d2 > maxD) maxD = d2;
-  }
+  // 3. Stata `ksmirnov` + koreksi Lilliefors autentik (Dallal-Wilkinson / Stephens via computeLillieforsKS)
+  const lillieforsRes = computeLillieforsKS(residuals);
+  const maxD = lillieforsRes.statistic;
   const sqrtN = Math.sqrt(n);
   const ksLambda = (sqrtN + 0.12 + 0.11 / sqrtN) * maxD;
   const ksPVal = Math.max(0.0001, Math.min(0.9999, 2 * Math.exp(-2 * ksLambda * ksLambda)));
-  const correctedKsP = Math.max(0.0001, Math.min(0.9999, ksPVal * 0.85));
+  const correctedKsP = Math.max(0.0001, Math.min(0.9999, lillieforsRes.pValue));
 
   // 4. Histogram Bins + Kurva Normal Overlay (`histogram e, normal`)
+  const sorted = [...residuals].sort((a, b) => a - b);
   const numBins = Math.max(7, Math.min(14, Math.ceil(Math.sqrt(n))));
   const minR = sorted[0];
   const maxR = sorted[n - 1];

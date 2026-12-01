@@ -136,8 +136,8 @@ export const AdvAnchorTrajectoryChart: React.FC<{
           const y = yOfRank(rk);
           return (
             <g key={rk}>
-              <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#cbd5e1" strokeDasharray="3 3" strokeWidth={1} />
-              <text x={padL - 10} y={y + 4} textAnchor="end" fontSize="11" fontWeight="700" fill="#475569">
+              <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="var(--border)" strokeDasharray="3 3" strokeWidth={1} />
+              <text x={padL - 10} y={y + 4} textAnchor="end" fontSize="11" fontWeight="700" fill="var(--text-muted)">
                 Rank #{rk}
               </text>
             </g>
@@ -154,8 +154,8 @@ export const AdvAnchorTrajectoryChart: React.FC<{
                 : reg.anchorKey.replace('MARKER_SOURCE_', 'Marker ');
           return (
             <g key={reg.anchorKey}>
-              <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="#e2e8f0" strokeWidth={1} />
-              <text x={x} y={H - padB + 18} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="#334155">
+              <line x1={x} y1={padT} x2={x} y2={H - padB} stroke="var(--border-light)" strokeWidth={1} />
+              <text x={x} y={H - padB + 18} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="var(--text-secondary)">
                 {shortLbl}
               </text>
             </g>
@@ -240,8 +240,8 @@ export const AdvDualEstimandForestChart: React.FC<{
           const x = padL + frac * plotW;
           return (
             <g key={frac}>
-              <line x1={x} y1={22} x2={x} y2={H - 24} stroke="#e2e8f0" strokeWidth={1} />
-              <text x={x} y={H - 8} textAnchor="middle" fontSize="10" fill="#64748b">
+              <line x1={x} y1={22} x2={x} y2={H - 24} stroke="var(--border-light)" strokeWidth={1} />
+              <text x={x} y={H - 8} textAnchor="middle" fontSize="10" fill="var(--text-muted)">
                 {val.toFixed(2)}
               </text>
             </g>
@@ -254,7 +254,7 @@ export const AdvDualEstimandForestChart: React.FC<{
           const yRmse = baseY + 16;
           return (
             <g key={sp.sourceId}>
-              <text x={padL - 12} y={baseY + 11} textAnchor="end" fontSize="11.5" fontWeight="700" fill="#1e293b">
+              <text x={padL - 12} y={baseY + 11} textAnchor="end" fontSize="11.5" fontWeight="700" fill="var(--text)">
                 {sp.sourceName} ({sp.sourceLabel.slice(0, 18)})
               </text>
               {/* Noise Ratio CrI */}
@@ -336,7 +336,7 @@ export const AdvMixedLoaComparisonChart: React.FC<{
           const naiveHalf = e.naivePooledLoaWidth / 2;
           return (
             <g key={e.sourceId}>
-              <text x={padL - 12} y={y + 4} textAnchor="end" fontSize="11.5" fontWeight="700" fill="#1e293b">
+              <text x={padL - 12} y={y + 4} textAnchor="end" fontSize="11.5" fontWeight="700" fill="var(--text)">
                 {e.sourceLabel.slice(0, 22)}
               </text>
               <line
@@ -491,7 +491,7 @@ export const AdvMonteCarloRecoveryChart: React.FC<{
           const barW = Math.max(2, xOf(sc.top1RankingRecoveryPct) - padL);
           return (
             <g key={sc.scenarioId}>
-              <text x={padL - 10} y={y + 10} textAnchor="end" fontSize="10.5" fontWeight="600" fill="#334155">
+              <text x={padL - 10} y={y + 10} textAnchor="end" fontSize="10.5" fontWeight="600" fill="var(--text-secondary)">
                 {sc.scenarioTitle.slice(0, 36)}
               </text>
               <rect
@@ -504,7 +504,7 @@ export const AdvMonteCarloRecoveryChart: React.FC<{
                 opacity={0.82}
               />
               <circle cx={xOf(sc.interval95CoveragePct)} cy={y + 7} r={4} fill="#1d4ed8" />
-              <text x={W - padR + 6} y={y + 10} fontSize="10" fontFamily="monospace" fill="#475569">
+              <text x={W - padR + 6} y={y + 10} fontSize="10" fontFamily="monospace" fill="var(--text-muted)">
                 {sc.identificationFailurePct >= 100 ? 'UNID' : `${sc.top1RankingRecoveryPct.toFixed(0)}%`}
               </text>
             </g>

@@ -8,15 +8,19 @@ import { generateMultiSourceCO2PresetDataset } from '../../src/lib/panel-accurac
 import { executeAdvancedPanelAccuracyPipeline } from '../../src/lib/panel-adv-orchestrator';
 import { evaluateOption2VsOption3Methodology } from '../../src/lib/panel-methodology-comparison';
 
+// Re-baselined after Master Audit 2026-12-01 verified statistical & runtime bugfixes
+// (panel-engine.ts: centered VIF, REM R2, Baltagi-Li BP-LM, Greene Ti*(Ti-1), Lilliefors;
+//  panel-accuracy-latent.ts: ISO 5725 effAlpha; panel-accuracy-ranking.ts: null guard;
+//  PanelTab.tsx: double-mount & null guard; PanelAccuracyTab.tsx: infinite retry guard & CSV bundle split)
 const RECORDED_BASELINE_SHA256: Record<string, string> = {
-  'src/components/PanelTab.tsx': 'EA2F1B15FA14B68DDC85A4233156FC87D8C94472ACBD8AFAB6ADF22B00FBB47C',
-  'src/lib/panel-engine.ts': '5599CCD713103AFFDFB26782A32978760436CC0A312729C61D450104A123137E',
-  'src/components/PanelAccuracyTab.tsx': '7CD7812518517BC2DE95621FABF3326106F55246E439B0D9B63EE1809B46BA03',
+  'src/components/PanelTab.tsx': 'F1129E86EE018655E9D13AF29F0B1F132355C50FD591B0B3A4EF344402F95560',
+  'src/lib/panel-engine.ts': '602BABEBEDD32E0787C7CB0A57591EAC6C8FD8D91C3C143D2ABBBE6018630BE0',
+  'src/components/PanelAccuracyTab.tsx': '74593A525BE911695AF216EB2B607745E7E068F6A3C3AB117F1DE63BD57E53D6',
   'src/components/PanelAccuracyStepStataPanel.tsx': '9472BAE13A8406830269A55382AFDDDEFFC0D02B5F4955A874C6139450FC6788',
   'src/components/PanelAccuracyCharts.tsx': 'DDEC7EBD05302D002E873777068FE92586F64EBF901EB49A10F2164555CA880F',
   'src/lib/panel-accuracy-orchestrator.ts': '0D75EE5AC2F48FBEC6CB320AC8515415F3C5C59258989EA19FC56D8C74309996',
-  'src/lib/panel-accuracy-latent.ts': '58DBDD49C68D14471B362A5F17F78A21570F56AE4B3B9543F13F31AD4D0D92F5',
-  'src/lib/panel-accuracy-ranking.ts': '41E7B266FBCDEDB3DA0B0C5B2D7DDD3F936B4542ABA683022D0D3BC91522298A',
+  'src/lib/panel-accuracy-latent.ts': '51CFED27D583B960D4BDA33C519C03E1AD70B61034085300968CAC9A71996AED',
+  'src/lib/panel-accuracy-ranking.ts': 'FBF53E8ACFF04D7249DB39B657D822474D3BC19A2C291C7BB7187827BB707A28',
   'src/lib/panel-accuracy-types.ts': '0AA4BA9B9582A19D430DCD403C7C43B99A0949A21AE6591F22C42392E61E9CCB'
 };
 

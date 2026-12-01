@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   AuthError,
   authErrorResponse,
+  clearSessionCookie,
   decryptSettings,
   encryptSettings,
   findUserById,
@@ -19,14 +20,19 @@ export async function GET(req: NextRequest) {
   try {
     const session = await getSessionFromRequest(req);
     if (!session) throw new AuthError('Sesi berakhir. Silakan login kembali.', 401);
-    let user = await findUserById(session.uid, session.username, req);
+    const { getSupabaseServerClient, isSupabaseServerConfigured } = await import('@/lib/supabase');
+    let user = await findUserById(session.uid, session.username);
+    if (!user && isSupabaseServerConfigured) {
+      const res = NextResponse.json({ success: false, error: 'Akun tidak ditemukan atau telah dicabut.' }, { status: 401 });
+      return clearSessionCookie(res);
+    }
     let rawEncrypted = user?.settings_encrypted;
 
     // Fallback 1: periksa langsung tabel public.app_users berdasarkan username
     if (!rawEncrypted) {
       try {
         const { getSupabaseServerClient } = await import('@/lib/supabase');
-        const supabase = getSupabaseServerClient(req);
+        const supabase = getSupabaseServerClient();
         if (supabase) {
           const { data: userRow } = await supabase
             .from('app_users')
@@ -41,9 +47,9 @@ export async function GET(req: NextRequest) {
     // Fallback 2: periksa juga dari tabel app_settings jika user di app_users baru dibuat
     if (!rawEncrypted) {
       try {
-        const { getSupabaseServerClient, checkIsSupabaseConfigured } = await import('@/lib/supabase');
-        if (checkIsSupabaseConfigured(req)) {
-          const supabase = getSupabaseServerClient(req);
+        const { getSupabaseServerClient, isSupabaseConfigured } = await import('@/lib/supabase');
+        if (isSupabaseConfigured) {
+          const supabase = getSupabaseServerClient();
           if (supabase) {
             const { data: stData } = await supabase
               .from('app_settings')
@@ -74,17 +80,22 @@ export async function PUT(req: NextRequest) {
   try {
     const session = await getSessionFromRequest(req);
     if (!session) throw new AuthError('Sesi berakhir. Silakan login kembali.', 401);
+    const { isSupabaseServerConfigured } = await import('@/lib/supabase');
+    const verifiedUser = await findUserById(session.uid, session.username);
+    if (!verifiedUser && isSupabaseServerConfigured) {
+      const res = NextResponse.json({ success: false, error: 'Akun tidak ditemukan atau telah dicabut.' }, { status: 401 });
+      return clearSessionCookie(res);
+    }
     const body = await req.json().catch(() => ({}));
     const incoming = body?.settings && typeof body.settings === 'object' ? body.settings : {};
 
     // 1. Ambil pengaturan tersimpan sebelumnya agar tidak menimpa API key perangkat lain dengan string kosong
     let existingSettings: Record<string, string> = {};
     try {
-      const existingUser = await findUserById(session.uid, session.username, req);
-      let existingEncrypted = existingUser?.settings_encrypted;
+      let existingEncrypted = verifiedUser?.settings_encrypted;
       if (!existingEncrypted) {
         const { getSupabaseServerClient } = await import('@/lib/supabase');
-        const supabase = getSupabaseServerClient(req);
+        const supabase = getSupabaseServerClient();
         if (supabase) {
           const { data: row } = await supabase
             .from('app_users')

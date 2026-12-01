@@ -18,6 +18,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (file.size > 10 * 1024 * 1024) {
+      return NextResponse.json(
+        { success: false, error: 'Ukuran file melebihi batas maksimal 10 MB.' },
+        { status: 413 }
+      );
+    }
+
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
@@ -55,8 +62,7 @@ export async function POST(req: NextRequest) {
           sizeBytes: buffer.length,
           detectedFormat: sigResult.format,
           sheetNames: [sheetName],
-          sheets: sheetsData,
-          fileBase64: buffer.toString('base64')
+          sheets: sheetsData
         }
       });
     }
@@ -94,8 +100,7 @@ export async function POST(req: NextRequest) {
         sizeBytes: buffer.length,
         detectedFormat: sigResult.format,
         sheetNames,
-        sheets: sheetsData,
-        fileBase64: buffer.toString('base64')
+        sheets: sheetsData
       }
     });
   } catch (err: any) {

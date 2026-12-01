@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import zlib from 'zlib';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 20;
+
+const MAX_SKILL_UPLOAD_BYTES = 2 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 200;
+const MAX_INFLATE_BYTES = 2 * 1024 * 1024;
 
 function parseSkillMetadata(rawText: string, fallbackName: string): {
   name: string;
@@ -63,6 +68,7 @@ function cleanSkillName(raw: string): string {
 
 function extractFromZipBufferNode(buffer: Buffer): string | null {
   const candidates: Array<{ name: string; content: string }> = [];
+  let totalInflatedBytes = 0;
 
   // 1. Scan Central Directory jika ada
   let eocdOffset = -1;
@@ -74,22 +80,26 @@ function extractFromZipBufferNode(buffer: Buffer): string | null {
   }
 
   if (eocdOffset !== -1) {
-    const cdCount = buffer.readUInt16LE(eocdOffset + 10);
+    const cdCount = Math.min(buffer.readUInt16LE(eocdOffset + 10), MAX_ZIP_ENTRIES);
     const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
     let ptr = cdOffset;
 
     for (let idx = 0; idx < cdCount && ptr + 46 <= buffer.length; idx++) {
+      if (totalInflatedBytes >= MAX_INFLATE_BYTES) break;
       if (buffer.readUInt32LE(ptr) !== 0x02014b50) break;
       const method = buffer.readUInt16LE(ptr + 10);
       const compSize = buffer.readUInt32LE(ptr + 20);
+      const uncompSize = buffer.readUInt32LE(ptr + 24);
       const nameLen = buffer.readUInt16LE(ptr + 28);
       const extraLen = buffer.readUInt16LE(ptr + 30);
       const commentLen = buffer.readUInt16LE(ptr + 32);
       const localOffset = buffer.readUInt32LE(ptr + 42);
       const fileName = buffer.toString('utf-8', ptr + 46, ptr + 46 + nameLen);
+      const remainingBudget = MAX_INFLATE_BYTES - totalInflatedBytes;
 
       if (
         !fileName.endsWith('/') &&
+        uncompSize <= remainingBudget &&
         (fileName.toLowerCase().endsWith('.md') ||
           fileName.toLowerCase().endsWith('.txt') ||
           fileName.toLowerCase().endsWith('.skill') ||
@@ -104,23 +114,25 @@ function extractFromZipBufferNode(buffer: Buffer): string | null {
           const dataStart = lh + 30 + lhNameLen + lhExtraLen;
           const dataEnd = dataStart + compSize;
 
-          if (dataEnd <= buffer.length) {
+          if (dataEnd <= buffer.length && compSize <= MAX_SKILL_UPLOAD_BYTES) {
             const compressed = buffer.subarray(dataStart, dataEnd);
             let uncompressed: Buffer | null = null;
             if (method === 0) {
-              uncompressed = compressed;
+              uncompressed = compressed.length <= remainingBudget ? compressed : null;
             } else if (method === 8) {
               try {
-                uncompressed = zlib.inflateRawSync(compressed);
+                uncompressed = zlib.inflateRawSync(compressed, { maxOutputLength: remainingBudget });
               } catch {
                 try {
-                  uncompressed = zlib.inflateSync(compressed);
+                  uncompressed = zlib.inflateSync(compressed, { maxOutputLength: remainingBudget });
                 } catch {}
               }
             }
 
             if (uncompressed) {
+              totalInflatedBytes += uncompressed.length;
               candidates.push({ name: fileName, content: uncompressed.toString('utf-8') });
+              if (fileName.toLowerCase().endsWith('skill.md')) break;
             }
           }
         }
@@ -133,14 +145,17 @@ function extractFromZipBufferNode(buffer: Buffer): string | null {
   // 2. Jika Central Directory tidak menghasilkan file, scan local headers secara linear
   if (candidates.length === 0) {
     let pos = 0;
-    while (pos + 30 <= buffer.length) {
+    let scannedEntries = 0;
+    while (pos + 30 <= buffer.length && scannedEntries < MAX_ZIP_ENTRIES && totalInflatedBytes < MAX_INFLATE_BYTES) {
       if (buffer.readUInt32LE(pos) === 0x04034b50) {
+        scannedEntries++;
         const method = buffer.readUInt16LE(pos + 8);
         let compSize = buffer.readUInt32LE(pos + 18);
         const nameLen = buffer.readUInt16LE(pos + 26);
         const extraLen = buffer.readUInt16LE(pos + 28);
         const name = buffer.toString('utf-8', pos + 30, pos + 30 + nameLen);
         const dataStart = pos + 30 + nameLen + extraLen;
+        const remainingBudget = MAX_INFLATE_BYTES - totalInflatedBytes;
 
         if (compSize === 0) {
           let next = dataStart;
@@ -154,17 +169,17 @@ function extractFromZipBufferNode(buffer: Buffer): string | null {
           }
         }
 
-        if (dataStart + compSize <= buffer.length) {
+        if (dataStart + compSize <= buffer.length && compSize <= MAX_SKILL_UPLOAD_BYTES) {
           const slice = buffer.subarray(dataStart, dataStart + compSize);
           let uncompressed: Buffer | null = null;
           if (method === 0) {
-            uncompressed = slice;
+            uncompressed = slice.length <= remainingBudget ? slice : null;
           } else if (method === 8) {
             try {
-              uncompressed = zlib.inflateRawSync(slice);
+              uncompressed = zlib.inflateRawSync(slice, { maxOutputLength: remainingBudget });
             } catch {
               try {
-                uncompressed = zlib.inflateSync(slice);
+                uncompressed = zlib.inflateSync(slice, { maxOutputLength: remainingBudget });
               } catch {}
             }
           }
@@ -178,7 +193,9 @@ function extractFromZipBufferNode(buffer: Buffer): string | null {
               name.toLowerCase().endsWith('.yaml') ||
               name.toLowerCase().endsWith('.json'))
           ) {
+            totalInflatedBytes += uncompressed.length;
             candidates.push({ name, content: uncompressed.toString('utf-8') });
+            if (name.toLowerCase().endsWith('skill.md')) break;
           }
         }
 
@@ -207,6 +224,12 @@ export async function POST(req: NextRequest) {
     const file = formData.get('file') as File | null;
     if (!file) {
       return NextResponse.json({ success: false, error: 'File tidak ditemukan.' }, { status: 400 });
+    }
+    if (file.size > MAX_SKILL_UPLOAD_BYTES) {
+      return NextResponse.json(
+        { success: false, error: 'Ukuran file skill melebihi batas maksimal 2 MB.' },
+        { status: 413 }
+      );
     }
 
     const arrayBuffer = await file.arrayBuffer();

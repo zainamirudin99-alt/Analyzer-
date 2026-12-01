@@ -1,5 +1,15 @@
 const ALLOWED_GOOGLE_HOSTS = new Set(['docs.google.com', 'drive.google.com']);
-const ALLOWED_REDIRECT_SUFFIXES = ['.googleusercontent.com', '.google.com'];
+const ALLOWED_REDIRECT_EXACT = new Set([
+  'docs.google.com',
+  'drive.google.com',
+  'accounts.google.com',
+  'googleusercontent.com'
+]);
+const ALLOWED_REDIRECT_SUFFIXES = [
+  '.googleusercontent.com',
+  '.docs.google.com',
+  '.drive.google.com'
+];
 
 export interface MsmaParsedGoogleSheetUrl {
   isValid: boolean;
@@ -16,8 +26,8 @@ export function isGoogleSheetsUrlCandidate(rawText: string): boolean {
 }
 
 export function isAllowedGoogleRedirectHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  if (ALLOWED_GOOGLE_HOSTS.has(lower)) return true;
+  const lower = hostname.trim().toLowerCase();
+  if (ALLOWED_REDIRECT_EXACT.has(lower)) return true;
   return ALLOWED_REDIRECT_SUFFIXES.some(suffix => lower.endsWith(suffix));
 }
 

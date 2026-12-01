@@ -121,8 +121,8 @@ describe('Fase P6: 4 Blok Stata Lengkap (Langkah 0 s/d 12), Ekspor Word (.docx),
       expect(consoleBlocks[8].stataCommand).toContain('xtreg');
       // Langkah 9: hausman
       expect(consoleBlocks[9].stataCommand).toContain('hausman');
-      // Langkah 11: estat vif, xttest3, xtserial
-      expect(consoleBlocks[11].stataCommand).toContain('vif');
+      // Langkah 10: VIF; Langkah 11: xttest3, xtserial
+      expect(consoleBlocks[10].stataCommand).toContain('vif');
       expect(consoleBlocks[11].stataCommand).toContain('xttest3');
       // Langkah 12: vce(cluster id_num)
       expect(consoleBlocks[12].stataCommand).toContain('vce(cluster id_num)');
